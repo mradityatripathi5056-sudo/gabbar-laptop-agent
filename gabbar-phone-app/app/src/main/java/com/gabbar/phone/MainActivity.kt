@@ -235,7 +235,7 @@ class MainActivity : Activity() {
         parent.addView(spacer(10))
         parent.addView(sectionLabel("AI model"))
         val modelInput = input(
-            "gemini-2.5-flash", prefs.getString(KEY_MODEL, "gemini-2.5-flash") ?: "",
+            "gemini-2.5-flash", normalizeModel(prefs.getString(KEY_MODEL, "gemini-2.5-flash") ?: ""),
             InputType.TYPE_CLASS_TEXT
         )
         parent.addView(modelInput)
@@ -253,14 +253,14 @@ class MainActivity : Activity() {
             if (baseUrl.isBlank()) { aiStatus.text = "Connect to the laptop first."; return@setOnClickListener }
             aiStatus.text = "Loading..."
             apiCall("/api/models", null, timeoutMs = 20000) { json, error ->
-                val models = extractStrings(json, listOf("models", "items", "data"))
+                val models = extractModels(json)
                 if (models.isEmpty()) {
                     aiStatus.text = error ?: "No models returned. Type a model name."
                 } else {
                     aiStatus.text = ""
                     modelRow.removeAllViews()
-                    models.take(12).forEach { m ->
-                        modelRow.addView(chipButton(m) { modelInput.setText(m) })
+                    models.take(12).forEach { (id, label) ->
+                        modelRow.addView(chipButton(label) { modelInput.setText(id) })
                     }
                     modelScroll.visibility = View.VISIBLE
                 }
@@ -272,7 +272,7 @@ class MainActivity : Activity() {
         saveAi.setOnClickListener {
             if (baseUrl.isBlank()) { aiStatus.text = "Connect to the laptop first."; return@setOnClickListener }
             val key = keyInput.text.toString().trim()
-            val model = modelInput.text.toString().trim()
+            val model = normalizeModel(modelInput.text.toString())
             if (key.isEmpty() && model.isEmpty()) { aiStatus.text = "Nothing to save."; return@setOnClickListener }
             aiStatus.text = "Saving..."
             val body = JSONObject()
@@ -1295,6 +1295,29 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun normalizeModel(raw: String): String =
+        raw.trim().lowercase().removePrefix("models/")
+            .replace(Regex("[^a-z0-9.]+"), "-").trim('-')
+
+    private fun extractModels(json: JSONObject?): List<Pair<String, String>> {
+        val arr = json?.optJSONArray("models") ?: return emptyList()
+        val out = mutableListOf<Pair<String, String>>()
+        for (i in 0 until arr.length()) {
+            val item = arr.opt(i)
+            when (item) {
+                is String -> normalizeModel(item).takeIf { it.isNotBlank() }
+                    ?.let { out.add(it to it) }
+                is JSONObject -> {
+                    val id = normalizeModel(item.optString("id"))
+                        .ifBlank { normalizeModel(item.optString("name")) }
+                    val label = item.optString("name").ifBlank { id }
+                    if (id.isNotBlank()) out.add(id to label)
+                }
+            }
+        }
+        return out
+    }
+
     private fun extractStrings(json: JSONObject?, keys: List<String>): List<String> {
         if (json == null) return emptyList()
         for (key in keys) {
@@ -1421,8 +1444,10 @@ class MainActivity : Activity() {
     private fun updateStatus(json: JSONObject) {
         laptopName = json.optString("computer", "Laptop")
         val battery = json.optString("battery", "")
-        val ai = if (json.optBoolean("ai_connected")) "AI ✓" else "AI off"
-        val reader = if (json.optBoolean("screen_reader")) "Screen ✓" else "Screen off"
+            .replace("(battery par)", "on battery")
+            .replace("(charging)", "charging")
+        val ai = if (json.optBoolean("ai_connected")) "AI on" else "AI off"
+        val reader = if (json.optBoolean("screen_reader")) "Reader on" else "Reader off"
         statusLine = listOf(
             laptopName,
             if (battery.isNotBlank()) battery else "",
