@@ -1,0 +1,49 @@
+name: Build Gabbar Phone APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "gabbar-phone-app/**"
+      - ".github/workflows/build-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gabbar-phone-app
+    steps:
+      - name: Code lao
+        uses: actions/checkout@v4
+      - name: JDK 17 lagao
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Gradle 8.9 lagao
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Debug APK banao
+        run: gradle :app:assembleDebug --stacktrace
+      - name: APK ka naam Gabbar-Phone.apk karo
+        run: cp app/build/outputs/apk/debug/app-debug.apk Gabbar-Phone.apk
+      - name: APK artifact upload karo
+        uses: actions/upload-artifact@v4
+        with:
+          name: Gabbar-Phone-APK
+          path: gabbar-phone-app/Gabbar-Phone.apk
+          if-no-files-found: error
+      - name: Release banao / update karo
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: gabbar-phone-latest
+          name: Gabbar Phone App
+          body: Gabbar phone app v2 (Android APK) - AI Agent + laptop control.
+          files: gabbar-phone-app/Gabbar-Phone.apk
+          fail_on_unmatched_files: true
