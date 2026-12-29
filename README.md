@@ -1,4 +1,12 @@
-# Gabbar Laptop Agent v3 — AI Agent 🐈‍⬛
+# Gabbar Laptop Agent v3.1 — AI Agent 🐈‍⬛
+
+**v3.1 me dimaag fix:** AI key lagi ho to complex/natural baat pehle AI
+planner ko jati hai (local parser sirf exact simple kaam leta hai), planner ko
+Iris-style training mili hai — Hinglish/typo samajhta hai ("pla" = play),
+poora kaam karta hai aadha nahi. "Open youtube and play Kalyani song" ab
+song sach me chalata hai (youtube_play), aur "Kalyani song search karo screen
+p" Google par "Kalyani song" hi dhundhta hai, "screen p" nahi. Bina key ke
+bhi local parser ye dono sahi karta hai.
 
 Iris/Nova-style **AI brain** + laptop ka pura control — **laptop se bhi, phone
 se bhi, kahin se bhi**. Hamesha screen padhta hai, code word sunke button
