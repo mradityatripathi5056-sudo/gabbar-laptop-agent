@@ -1,17 +1,17 @@
-# Gabbar Phone App v2 🐈‍⬛
+# Gabbar Phone App v3 🐈‍⬛
 
 **AI Agent + laptop ka pura control, phone se — kahin se bhi.**
 Browser kholne ki jhanjhat khatm. App kholo, seedha Gabbar.
 
 App ke do mode hain:
 
-- **🤖 AI Agent** — upar laptop ka status card (laptop ka naam, battery,
-  AI connected hai ya nahi, screen reader ON hai ya nahi, abhi kaunsi
-  window khuli hai), quick command chips (Screen padho, Screenshot,
-  Chrome kholo, Volume, Lock...), neeche chat — likho ya 🎤 dabakar
-  bolo, Gabbar laptop par kaam karke jawab dega.
-- **🖥 Live Control** — laptop ki live screen app ke andar, tap = click,
-  touchpad, keyboard, sab kuch.
+- **🤖 AI Agent** — ek line ka status (laptop, battery, AI), quick chips,
+  badi chat, neeche mic + likhne ki jagah. Bolo ya likho, Gabbar karega.
+- **🖥 Live Control** — sab ek hi screen par, scroll nahi: upar live
+  laptop screen (tap = click, der tak dabao = right click), uske just
+  neeche touchpad (ungli ghumao = mouse, tap = click, do ungli = scroll),
+  click/scroll buttons, aur neeche chipki keyboard bar (likho + Enter,
+  Backspace, Esc, Tab, Copy, Paste).
 
 ## Phone me install kaise karein
 
@@ -88,7 +88,7 @@ Band karne ke liye 🎤 phir dabao. Pehli baar mic ki permission
 ## Developer note
 
 - Kotlin, single Activity, koi heavy dependency nahi — sirf Android
-  framework. Min Android 8 (API 26), target API 35. Version 2.0.
+  framework. Min Android 8 (API 26), target API 35. Version 3.0.
 - Laptop agent ke endpoints: `GET /api/status`, `POST /api/command`,
   `POST /api/confirm`, page `/` (Live Control WebView), header
   `X-Gabbar-Token`, port 8765 (Wi-Fi/Tailscale par).
