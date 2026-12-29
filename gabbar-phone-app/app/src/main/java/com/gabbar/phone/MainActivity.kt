@@ -5,10 +5,10 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -17,19 +17,11 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.text.InputType
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
-import android.webkit.CookieManager
-import android.webkit.PermissionRequest
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -42,64 +34,54 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 /**
- * Gabbar phone app v2 - AI Agent + phone se laptop control.
+ * Gabbar phone app v3 - ek screen, sab saath.
  *
- * Native premium dark UI: connection status card, quick command chips,
- * chat/command input, bada voice button (code words), aur Live Control
- * mode me laptop agent ka poora page (WebView: live screen, touchpad,
- * keyboard). Commands seedha laptop ke /api/command ko jaate hain,
- * status /api/status polling se online/offline dikhta hai.
+ * AI Agent tab: patli status line, chips, chat, mic + input.
+ * Live Control tab (poora native, WebView nahi, scroll nahi):
+ *   upar live laptop screen (tap = click, long-press = right click),
+ *   uske just neeche touchpad (drag = mouse, tap = click,
+ *   do ungli = scroll), click/scroll buttons, aur neeche chipki
+ *   keyboard bar (type + Enter/Backspace/Esc/Tab).
  *
- * Kahin se bhi connect:
- *  - Ghar ka Wi-Fi IP (192.168.x.x)          -> http, port 8765
- *  - Tailscale IP (100.x.x.x)                -> http, port 8765
- *  - Poora HTTPS link (tunnel/hosted panel)  -> https, kahin ka bhi
- * HTTP sirf private/local address par allow hai, public HTTP nahi.
- * Pairing code har request me X-Gabbar-Token header se jaata hai.
+ * Connect: Wi-Fi IP / Tailscale 100.x IP (http, port 8765) ya
+ * poora HTTPS link. Pairing code X-Gabbar-Token header se jaata hai.
  */
 class MainActivity : Activity() {
 
     private val prefs by lazy { getSharedPreferences("gabbar", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
 
-    // Connection state
-    private var baseUrl: String = ""
-    private var token: String = ""
+    private var baseUrl = ""
+    private var token = ""
     private var online: Boolean? = null
     private var mainVisible = false
-    private var pollInFlight = false
+    private var controlVisible = false
     private var resumed = false
+    private var pollInFlight = false
+    private var screenInFlight = false
+    private var laptopName = "Laptop"
+    private var statusLine = ""
 
-    // Main screen views
-    private var webView: WebView? = null
-    private var webLoaded = false
-    private var tokenInjectedForUrl: String? = null
-    private var pendingWebPermission: PermissionRequest? = null
     private var agentPane: View? = null
     private var controlPane: View? = null
     private var agentTabBtn: Button? = null
     private var controlTabBtn: Button? = null
-    private var onlineDot: View? = null
     private var headerStatus: TextView? = null
-    private var laptopNameText: TextView? = null
-    private var connTypeText: TextView? = null
-    private var batteryText: TextView? = null
-    private var aiText: TextView? = null
-    private var readerText: TextView? = null
-    private var windowText: TextView? = null
+    private var agentStatus: TextView? = null
+    private var controlStatus: TextView? = null
     private var chatBox: LinearLayout? = null
     private var chatScroll: ScrollView? = null
     private var commandInput: EditText? = null
     private var micButton: Button? = null
     private var voiceStatus: TextView? = null
+    private var screenView: ImageView? = null
 
-    // Voice
     private var speech: SpeechRecognizer? = null
     private var listening = false
 
-    // Theme
     private val black = Color.parseColor("#070709")
     private val surface = Color.parseColor("#13131B")
     private val surface2 = Color.parseColor("#1C1C28")
@@ -114,505 +96,289 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         baseUrl = prefs.getString(KEY_URL, "") ?: ""
         token = prefs.getString(KEY_TOKEN, "") ?: ""
-        if (baseUrl.isNotBlank() && token.isNotBlank()) {
-            showAgent()
-        } else {
-            showSetup()
-        }
+        if (baseUrl.isNotBlank() && token.isNotBlank()) showMain() else showSetup()
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
         if (mainVisible) {
-            pollStatus()
-            schedulePoll()
+            pollStatus(); schedulePoll()
+            if (controlVisible) scheduleScreen()
         }
     }
 
     override fun onPause() {
         resumed = false
         handler.removeCallbacks(pollRunnable)
+        handler.removeCallbacks(screenRunnable)
         super.onPause()
     }
 
     override fun onDestroy() {
         mainVisible = false
         handler.removeCallbacks(pollRunnable)
+        handler.removeCallbacks(screenRunnable)
         stopListening()
-        webView?.destroy()
         super.onDestroy()
     }
 
-    // ================================================================ setup
+    // ============================================================ setup
     private fun showSetup() {
         mainVisible = false
+        controlVisible = false
         handler.removeCallbacks(pollRunnable)
+        handler.removeCallbacks(screenRunnable)
         stopListening()
-        webView?.destroy()
-        webView = null
-        webLoaded = false
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(black)
-            setPadding(dp(22), dp(30), dp(22), dp(22))
-        }
-
+        val root = column(black).apply { setPadding(dp(22), dp(36), dp(22), dp(22)) }
         root.addView(ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
-            layoutParams = LinearLayout.LayoutParams(dp(92), dp(92)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(84), dp(84)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
         })
-        root.addView(label("Gabbar", 32f, textColor, bold = true, center = true))
-        root.addView(
-            label(
-                "AI Agent + laptop ka pura control, phone se — kahin se bhi.",
-                15f, gold, bold = true, center = true
-            )
-        )
-        root.addView(spacer(6))
-        root.addView(
-            label(
-                "Laptop par Gabbar page me jo address aur pairing code dikh raha hai, wahi yahan daalo. Ek baar save ho jayega, phir app khulte hi seedha connect hoga.",
-                14f, muted, center = true
-            )
-        )
+        root.addView(label("Gabbar", 30f, textColor, bold = true, center = true))
+        root.addView(label("Laptop ka address aur pairing code daalo", 14f, muted, center = true))
+        root.addView(spacer(18))
 
         val addressInput = input(
-            hint = "192.168.1.5  ya  100.101.102.103  ya  https://...",
-            value = prefs.getString(KEY_ADDRESS, "") ?: "",
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            "192.168.1.5  ya  100.64.57.72  ya  https://...",
+            prefs.getString(KEY_ADDRESS, "") ?: "",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         )
         val codeInput = input(
-            hint = "Pairing code (12 character)",
-            value = prefs.getString(KEY_TOKEN, "") ?: "",
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            "Pairing code",
+            prefs.getString(KEY_TOKEN, "") ?: "",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
         )
-        root.addView(spacer(16))
-        root.addView(label("Laptop ka address / link", 14f, gold, bold = true))
+        root.addView(label("Address", 13f, gold, bold = true))
         root.addView(addressInput)
-        root.addView(spacer(12))
-        root.addView(label("Pairing code", 14f, gold, bold = true))
+        root.addView(spacer(10))
+        root.addView(label("Pairing code", 13f, gold, bold = true))
         root.addView(codeInput)
-
-        val status = label("", 14f, muted).apply { setPadding(0, dp(12), 0, dp(4)) }
+        val status = label("", 13f, muted).apply { setPadding(0, dp(10), 0, dp(4)) }
         root.addView(status)
 
         val connect = goldButton("Connect karo")
         connect.setOnClickListener {
-            val rawAddress = addressInput.text.toString().trim()
-            val parsed = parseAddress(rawAddress)
+            val raw = addressInput.text.toString().trim()
+            val parsed = parseAddress(raw)
             val code = codeInput.text.toString().trim().uppercase()
             when {
                 parsed == null -> status.text =
-                    "Address samajh nahi aaya. Wi-Fi wala address (192.168...), Tailscale wala (100....) ya poora https:// link daalo. Public http link suraksha ke liye allow nahi hai."
-                code.length < 6 -> status.text =
-                    "Pairing code daalo — laptop ke Gabbar page par dikhta hai."
+                    "Address samajh nahi aaya. 192.168... / 100.... / https:// link daalo."
+                code.length < 6 -> status.text = "Pairing code daalo, laptop page par dikhta hai."
                 else -> {
                     status.text = "Connect ho raha hai..."
                     connect.isEnabled = false
-                    testConnection(parsed, code) { ok, message ->
+                    testConnection(parsed, code) { ok, msg ->
                         connect.isEnabled = true
                         if (ok) {
-                            prefs.edit()
-                                .putString(KEY_ADDRESS, rawAddress)
-                                .putString(KEY_URL, parsed)
-                                .putString(KEY_TOKEN, code)
-                                .apply()
-                            baseUrl = parsed
-                            token = code
-                            online = null
-                            showAgent()
-                        } else {
-                            status.text = message
-                        }
+                            prefs.edit().putString(KEY_ADDRESS, raw)
+                                .putString(KEY_URL, parsed).putString(KEY_TOKEN, code).apply()
+                            baseUrl = parsed; token = code; online = null
+                            showMain()
+                        } else status.text = msg
                     }
                 }
             }
         }
-        root.addView(spacer(10))
         root.addView(connect)
-
-        root.addView(spacer(18))
-        root.addView(infoCard(
-            "Kahin se bhi kaise chalega?",
-            "🏠 Ghar par: phone aur laptop ek hi Wi-Fi par rakho, 192.168 wala address daalo.\n\n" +
-                "🌍 Ghar ke bahar: dono par Tailscale (free) lagao, phir 100. wala address daalo — duniya me kahin se bhi chalega.\n\n" +
-                "🔗 HTTPS link: laptop ke liye koi secure tunnel/hosted link bana hai to poora https:// link yahan daal do.\n\n" +
-                "Port forwarding kabhi mat karna — laptop seedha internet par khul jayega, ye surakshit nahi hai."
-        ))
-
-        setContentView(ScrollView(this).apply {
-            setBackgroundColor(black)
-            addView(root)
-        })
+        setContentView(root)
     }
 
-    // ================================================================ settings
     private fun showSettings() {
-        mainVisible = false
-        handler.removeCallbacks(pollRunnable)
-        stopListening()
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(black)
-            setPadding(dp(22), dp(24), dp(22), dp(22))
-        }
-        root.addView(label("⚙ Settings", 24f, textColor, bold = true))
-        root.addView(label("Address ya pairing code badlo, ya disconnect karo.", 14f, muted))
-        root.addView(spacer(14))
-
-        val addressInput = input(
-            hint = "192.168.1.5 / 100.x.x.x / https://...",
-            value = prefs.getString(KEY_ADDRESS, "") ?: baseUrl,
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-        )
-        val codeInput = input(
-            hint = "Pairing code",
-            value = token,
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-        )
-        root.addView(label("Laptop ka address / link", 14f, gold, bold = true))
-        root.addView(addressInput)
-        root.addView(spacer(12))
-        root.addView(label("Pairing code", 14f, gold, bold = true))
-        root.addView(codeInput)
-
-        val status = label("", 14f, muted).apply { setPadding(0, dp(12), 0, dp(4)) }
-        root.addView(status)
-
-        val save = goldButton("Save karke connect karo")
-        save.setOnClickListener {
-            val rawAddress = addressInput.text.toString().trim()
-            val parsed = parseAddress(rawAddress)
-            val code = codeInput.text.toString().trim().uppercase()
-            when {
-                parsed == null -> status.text =
-                    "Address samajh nahi aaya. 192.168..., 100.... (Tailscale) ya https:// link daalo."
-                code.length < 6 -> status.text = "Pairing code daalo."
-                else -> {
-                    status.text = "Connect ho raha hai..."
-                    save.isEnabled = false
-                    testConnection(parsed, code) { ok, message ->
-                        save.isEnabled = true
-                        if (ok) {
-                            prefs.edit()
-                                .putString(KEY_ADDRESS, rawAddress)
-                                .putString(KEY_URL, parsed)
-                                .putString(KEY_TOKEN, code)
-                                .apply()
-                            baseUrl = parsed
-                            token = code
-                            online = null
-                            webView?.destroy()
-                            webView = null
-                            webLoaded = false
-                            showAgent()
-                        } else {
-                            status.text = message
-                        }
-                    }
-                }
+        val root = column(black).apply { setPadding(dp(22), dp(30), dp(22), dp(22)) }
+        root.addView(label("Settings", 24f, textColor, bold = true))
+        root.addView(label("Address: " + (prefs.getString(KEY_ADDRESS, "") ?: ""), 14f, muted))
+        root.addView(spacer(16))
+        root.addView(goldButton("Address / code badlo").apply {
+            setOnClickListener { showSetup() }
+        })
+        root.addView(spacer(10))
+        root.addView(ghostButton("Disconnect (sab bhool jao)").apply {
+            setOnClickListener {
+                prefs.edit().clear().apply()
+                baseUrl = ""; token = ""; online = null
+                showSetup()
             }
-        }
-        root.addView(spacer(10))
-        root.addView(save)
-        root.addView(spacer(10))
-        root.addView(ghostButton("← Wapas Gabbar par") { showAgent() })
-        root.addView(spacer(22))
-        root.addView(ghostButton("Disconnect karo (address + code bhool jao)", danger = true) {
-            prefs.edit().clear().apply()
-            baseUrl = ""
-            token = ""
-            online = null
-            showSetup()
         })
-        root.addView(spacer(14))
-        root.addView(label("Gabbar AI Agent · Developer: Aditya", 12f, muted, center = true))
-
-        setContentView(ScrollView(this).apply {
-            setBackgroundColor(black)
-            addView(root)
-        })
+        root.addView(spacer(10))
+        root.addView(ghostButton("Wapas").apply { setOnClickListener { showMain() } })
+        setContentView(root)
     }
 
-    // ================================================================ main
-    private fun showAgent() {
+    // ============================================================ main
+    private fun showMain() {
         mainVisible = true
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(black)
-        }
+        val root = column(black)
 
-        // Header: logo, naam, online dot + status, settings
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val header = row().apply {
+            setPadding(dp(12), dp(8), dp(12), dp(4))
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(surface)
-            setPadding(dp(12), dp(8), dp(8), dp(8))
         }
         header.addView(ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
         })
-        val titleBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        val titleBox = column(Color.TRANSPARENT).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             setPadding(dp(10), 0, 0, 0)
         }
-        titleBox.addView(label("Gabbar AI Agent", 18f, textColor, bold = true))
-        val statusRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        onlineDot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10))
-            background = circleDrawable(muted)
-        }
-        statusRow.addView(onlineDot)
-        headerStatus = label("  Connect ho raha hai...", 13f, muted)
-        statusRow.addView(headerStatus)
-        titleBox.addView(statusRow)
+        titleBox.addView(label("Gabbar AI Agent", 17f, textColor, bold = true))
+        headerStatus = label("Connect ho raha hai...", 12f, muted)
+        titleBox.addView(headerStatus)
         header.addView(titleBox)
         header.addView(smallButton("⚙") { showSettings() })
         root.addView(header)
 
-        // Mode tabs: AI Agent / Live Control
-        val tabs = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(12), dp(10), dp(12), dp(4))
-        }
-        agentTabBtn = tabButton("🤖 AI Agent") { showPane(agent = true) }
-        controlTabBtn = tabButton("🖥 Live Control") { showPane(agent = false) }
-        tabs.addView(agentTabBtn)
-        tabs.addView(controlTabBtn)
+        val tabs = row().apply { setPadding(dp(12), dp(4), dp(12), dp(8)) }
+        agentTabBtn = tabButton("🤖 AI Agent") { showPane(true) }
+        controlTabBtn = tabButton("🖥 Live Control") { showPane(false) }
+        tabs.addView(agentTabBtn, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+            marginEnd = dp(8)
+        })
+        tabs.addView(controlTabBtn, LinearLayout.LayoutParams(0, dp(46), 1f))
         root.addView(tabs)
 
-        val content = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-        }
         agentPane = buildAgentPane()
         controlPane = buildControlPane()
-        content.addView(agentPane)
-        content.addView(controlPane)
-        root.addView(content)
+        root.addView(agentPane, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(controlPane, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
-
-        showPane(agent = true)
-        addBubble(
-            "Namaste bhai! Main Gabbar hoon — laptop ka AI agent. Neeche likho ya 🎤 dabakar bolo, jaise: \"Chrome kholo\", \"screen padho\", \"Gabbar enter\". Live screen dekhna ho to upar Live Control dabao.",
-            mine = false
-        )
-        pollStatus()
-        schedulePoll()
+        showPane(true)
+        pollStatus(); schedulePoll()
     }
 
     private fun showPane(agent: Boolean) {
+        controlVisible = !agent
         agentPane?.visibility = if (agent) View.VISIBLE else View.GONE
         controlPane?.visibility = if (agent) View.GONE else View.VISIBLE
         styleTab(agentTabBtn, agent)
         styleTab(controlTabBtn, !agent)
-        if (!agent) ensureWebLoaded()
+        if (controlVisible) {
+            fetchScreen(); scheduleScreen()
+        } else handler.removeCallbacks(screenRunnable)
     }
 
     private fun tabButton(text: String, onClick: () -> Unit): Button = Button(this).apply {
-        this.text = text
-        textSize = 15f
-        setTypeface(typeface, Typeface.BOLD)
-        layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
-            leftMargin = dp(4)
-            rightMargin = dp(4)
-        }
+        this.text = text; textSize = 15f; isAllCaps = false
         setOnClickListener { onClick() }
     }
 
     private fun styleTab(button: Button?, selected: Boolean) {
         button ?: return
-        button.setTextColor(if (selected) Color.BLACK else muted)
         button.background = GradientDrawable().apply {
-            setColor(if (selected) gold else surface2)
             cornerRadius = dp(14).toFloat()
-            if (!selected) setStroke(dp(1), stroke)
+            setColor(if (selected) gold else surface2)
+            setStroke(dp(1), if (selected) gold else stroke)
         }
+        button.setTextColor(if (selected) Color.BLACK else textColor)
+        button.typeface = Typeface.create(Typeface.DEFAULT, if (selected) Typeface.BOLD else Typeface.NORMAL)
     }
 
-    // ------------------------------------------------------------ agent pane
+    // ============================================================ AI tab
     private fun buildAgentPane(): View {
-        val pane = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(6), dp(12), dp(10))
-        }
+        val pane = column(Color.TRANSPARENT).apply { setPadding(dp(12), 0, dp(12), dp(10)) }
 
-        // Connection status card
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        agentStatus = label("", 13f, muted).apply {
             background = cardDrawable()
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            maxLines = 1
         }
-        laptopNameText = label("💻 Laptop", 17f, textColor, bold = true)
-        card.addView(laptopNameText)
-        connTypeText = label(connectionTypeLabel(), 13f, gold)
-        card.addView(connTypeText)
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        batteryText = statLabel("🔋 Battery: —")
-        aiText = statLabel("🧠 AI: —")
-        row1.addView(batteryText)
-        row1.addView(aiText)
-        card.addView(row1)
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        readerText = statLabel("👀 Screen reader: —")
-        windowText = statLabel("🪟 —")
-        row2.addView(readerText)
-        row2.addView(windowText)
-        card.addView(row2)
-        pane.addView(card)
+        pane.addView(agentStatus)
+        pane.addView(spacer(8))
 
-        // Quick command chips
-        val chips = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, dp(2))
-        }
-        val quick = listOf(
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(
             "👀 Screen padho" to "screen padho",
             "📸 Screenshot" to "screenshot lo",
-            "🌐 Chrome kholo" to "Chrome kholo",
-            "▶️ YouTube" to "YouTube kholo",
+            "🌐 Chrome" to "chrome kholo",
+            "▶️ YouTube" to "youtube kholo",
             "🔊 Volume +" to "volume badhao",
             "🔉 Volume −" to "volume kam karo",
             "⏎ Enter" to "Gabbar enter",
             "🔒 Lock" to "laptop lock karo"
-        )
-        for ((title, command) in quick) {
-            chips.addView(chipButton(title) { sendCommand(command) })
+        ).forEach { (labelText, command) ->
+            chips.addView(chipButton(labelText) { sendCommand(command) })
         }
         pane.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(chips)
         })
+        pane.addView(spacer(8))
 
-        // Chat
-        chatBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(2), dp(8), dp(2), dp(8))
-        }
+        chatBox = column(Color.TRANSPARENT)
         chatScroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-            )
+            isFillViewport = true
             addView(chatBox)
         }
-        pane.addView(chatScroll)
+        pane.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        addBubble("Bolo bhai, kya karna hai laptop par?", false)
 
-        voiceStatus = label("", 13f, gold, center = true)
+        voiceStatus = label("", 12f, muted).apply { visibility = View.GONE }
         pane.addView(voiceStatus)
 
-        // Input bar: bada mic, command input, bhejo
-        val inputBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, 0)
-        }
+        val bottom = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, 0) }
         micButton = Button(this).apply {
-            text = "🎤"
-            textSize = 22f
-            setTextColor(Color.BLACK)
+            text = "🎤"; textSize = 20f; isAllCaps = false
             background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(gold)
+                shape = GradientDrawable.OVAL; setColor(gold)
             }
-            layoutParams = LinearLayout.LayoutParams(dp(58), dp(58))
+            setTextColor(Color.BLACK)
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
             setOnClickListener { toggleListening() }
         }
-        inputBar.addView(micButton)
-        commandInput = input(
-            hint = "Gabbar ko bolo... jaise: Chrome me YouTube kholo",
-            value = "",
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-        ).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(54), 1f).apply {
-                leftMargin = dp(10)
-                rightMargin = dp(10)
+        bottom.addView(micButton)
+        commandInput = input("Gabbar ko bolo...", "", InputType.TYPE_CLASS_TEXT).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f).apply {
+                marginStart = dp(8); marginEnd = dp(8)
             }
             imeOptions = EditorInfo.IME_ACTION_SEND
             setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEND) {
-                    submitTypedCommand()
-                    true
-                } else {
-                    false
-                }
+                if (actionId == EditorInfo.IME_ACTION_SEND) { submitTypedCommand(); true } else false
             }
         }
-        inputBar.addView(commandInput)
-        inputBar.addView(Button(this).apply {
-            text = "Bhejo"
-            textSize = 15f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.BLACK)
-            background = GradientDrawable().apply {
-                setColor(gold)
-                cornerRadius = dp(14).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(76), dp(54))
+        bottom.addView(commandInput)
+        bottom.addView(goldButton("Bhejo").apply {
+            layoutParams = LinearLayout.LayoutParams(dp(84), dp(56))
             setOnClickListener { submitTypedCommand() }
         })
-        pane.addView(inputBar)
+        pane.addView(bottom)
         return pane
     }
 
-    private fun statLabel(text: String): TextView = label(text, 13f, muted).apply {
-        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-    }
-
     private fun chipButton(text: String, onClick: () -> Unit): Button = Button(this).apply {
-        this.text = text
-        textSize = 14f
+        this.text = text; textSize = 13f; isAllCaps = false
         setTextColor(textColor)
         background = GradientDrawable().apply {
-            setColor(surface2)
-            cornerRadius = dp(20).toFloat()
-            setStroke(dp(1), stroke)
+            cornerRadius = dp(20).toFloat(); setColor(surface2); setStroke(dp(1), stroke)
         }
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)
-        ).apply { rightMargin = dp(8) }
-        setPadding(dp(16), 0, dp(16), 0)
+        layoutParams = LinearLayout.LayoutParams(-2, dp(40)).apply { marginEnd = dp(8) }
+        setPadding(dp(14), 0, dp(14), 0)
         setOnClickListener { onClick() }
     }
 
     private fun submitTypedCommand() {
         val text = commandInput?.text?.toString()?.trim().orEmpty()
-        if (text.isBlank()) return
+        if (text.isEmpty()) return
         commandInput?.setText("")
         sendCommand(text)
     }
 
-    // ------------------------------------------------------------ chat
     private fun addBubble(text: String, mine: Boolean): TextView {
-        val bubble = TextView(this).apply {
-            this.text = text
-            textSize = 15f
-            setTextColor(if (mine) Color.BLACK else textColor)
-            if (mine) setTypeface(typeface, Typeface.BOLD)
+        val bubble = label(text, 15f, if (mine) Color.BLACK else textColor).apply {
             background = GradientDrawable().apply {
-                setColor(if (mine) gold else surface2)
                 cornerRadius = dp(16).toFloat()
+                setColor(if (mine) gold else surface2)
                 if (!mine) setStroke(dp(1), stroke)
             }
             setPadding(dp(14), dp(10), dp(14), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
                 gravity = if (mine) Gravity.END else Gravity.START
-                topMargin = dp(5)
-                bottomMargin = dp(5)
-                if (mine) leftMargin = dp(48) else rightMargin = dp(48)
+                topMargin = dp(4); bottomMargin = dp(4)
+                if (mine) marginStart = dp(48) else marginEnd = dp(48)
             }
         }
         chatBox?.addView(bubble)
@@ -621,355 +387,394 @@ class MainActivity : Activity() {
     }
 
     private fun scrollChatToBottom() {
-        chatScroll?.post {
-            chatScroll?.fullScroll(View.FOCUS_DOWN)
-        }
+        handler.post { chatScroll?.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun addConfirmBubble(reply: String, pendingId: String) {
-        addBubble(reply, mine = false)
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(2)
-                bottomMargin = dp(8)
+        addBubble(reply, false)
+        val rowView = row().apply {
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                topMargin = dp(2); bottomMargin = dp(6)
             }
         }
-        val yes = chipButton("✅ Haan, pakka karo") {
-            row.visibility = View.GONE
-            confirmPending(pendingId)
-        }
-        val no = chipButton("Rehne do") {
-            row.visibility = View.GONE
-            addBubble("Theek hai bhai, nahi kiya.", mine = false)
-        }
-        row.addView(yes)
-        row.addView(no)
-        chatBox?.addView(row)
+        rowView.addView(goldButton("✅ Haan, karo").apply {
+            layoutParams = LinearLayout.LayoutParams(-2, dp(44)).apply { marginEnd = dp(8) }
+            setOnClickListener {
+                rowView.visibility = View.GONE
+                confirmPending(pendingId)
+            }
+        })
+        rowView.addView(ghostButton("Rehne do").apply {
+            layoutParams = LinearLayout.LayoutParams(-2, dp(44))
+            setOnClickListener { rowView.visibility = View.GONE }
+        })
+        chatBox?.addView(rowView)
         scrollChatToBottom()
     }
 
-    // ------------------------------------------------------------ control pane
+    // ============================================================ Live Control
     private fun buildControlPane(): View {
-        val pane = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(8))
-        }
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        bar.addView(label("🖥 Live screen — tap = click, touchpad, keyboard sab andar hai", 13f, muted).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        bar.addView(smallButton("↻ Reload") {
-            ensureWebLoaded(force = true)
-        })
-        pane.addView(bar)
+        val pane = column(Color.TRANSPARENT).apply { setPadding(dp(10), 0, dp(10), dp(8)) }
 
-        val web = webView ?: createWebView()
-        (web.parent as? ViewGroup)?.removeView(web)
-        web.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-        )
-        pane.addView(web)
+        controlStatus = label("", 12f, muted).apply { maxLines = 1 }
+        pane.addView(controlStatus)
+        pane.addView(spacer(4))
+
+        // Live screen: tap = click, long-press = right click
+        screenView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat(); setColor(Color.BLACK); setStroke(dp(1), stroke)
+            }
+            contentDescription = "Laptop ki live screen"
+        }
+        attachScreenTouch(screenView!!)
+        pane.addView(screenView, LinearLayout.LayoutParams(-1, 0, 3.2f))
+        pane.addView(spacer(6))
+
+        // Touchpad: drag = mouse, tap = click, do ungli = scroll
+        val pad = TextView(this).apply {
+            text = "🖱 Touchpad — ungli ghumao, tap = click, do ungli = scroll"
+            textSize = 13f; setTextColor(muted); gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat(); setColor(surface); setStroke(dp(1), stroke)
+            }
+        }
+        attachPadTouch(pad)
+        pane.addView(pad, LinearLayout.LayoutParams(-1, 0, 1.6f))
+        pane.addView(spacer(6))
+
+        val clickRow = row()
+        clickRow.addView(controlButton("Left click") { apiAction("click", "left") }, weightParams())
+        clickRow.addView(controlButton("Right click") { apiAction("click", "right") }, weightParams())
+        clickRow.addView(controlButton("⬆ Scroll") { apiAction("scroll", "", JSONObject().put("amount", 480)) }, weightParams())
+        clickRow.addView(controlButton("⬇ Scroll") { apiAction("scroll", "", JSONObject().put("amount", -480)) }, weightParams(last = true))
+        pane.addView(clickRow)
+        pane.addView(spacer(6))
+
+        // Keyboard bar: type + bhejo
+        val typeRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        val typeInput = input("Laptop par likho...", "", InputType.TYPE_CLASS_TEXT).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) }
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    sendTyped(this); true
+                } else false
+            }
+        }
+        typeRow.addView(typeInput)
+        typeRow.addView(goldButton("Likho").apply {
+            layoutParams = LinearLayout.LayoutParams(dp(84), dp(48))
+            setOnClickListener { sendTyped(typeInput) }
+        })
+        pane.addView(typeRow)
+        pane.addView(spacer(6))
+
+        val keyRow = row()
+        listOf(
+            "Enter" to "enter", "⌫" to "backspace", "Esc" to "esc",
+            "Tab" to "tab", "Copy" to "ctrl+c", "Paste" to "ctrl+v"
+        ).forEachIndexed { i, (labelText, key) ->
+            keyRow.addView(
+                controlButton(labelText) { apiAction("press_key", key) },
+                weightParams(last = i == 5)
+            )
+        }
+        pane.addView(keyRow)
         return pane
     }
 
-    private fun createWebView(): WebView {
-        val web = WebView(this).apply {
-            setBackgroundColor(black)
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.mediaPlaybackRequiresUserGesture = false
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            settings.loadWithOverviewMode = true
-            settings.useWideViewPort = true
-            settings.builtInZoomControls = true
-            settings.displayZoomControls = false
-            CookieManager.getInstance().setAcceptCookie(true)
-            CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+    private fun sendTyped(input: EditText) {
+        val text = input.text.toString()
+        if (text.isEmpty()) return
+        input.setText("")
+        apiAction("type_text", text)
+    }
 
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView, request: WebResourceRequest
-                ): Boolean {
-                    val uri = request.url
-                    // Sirf apne laptop wala host app ke andar, baaki browser me.
-                    return if (isOwnHost(uri)) {
-                        false
-                    } else {
-                        try {
-                            startActivity(Intent(Intent.ACTION_VIEW, uri))
-                        } catch (_: Exception) {
+    private fun weightParams(last: Boolean = false): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(0, dp(44), 1f).apply { if (!last) marginEnd = dp(6) }
+
+    private fun controlButton(text: String, onClick: () -> Unit): Button = Button(this).apply {
+        this.text = text; textSize = 13f; isAllCaps = false
+        setTextColor(textColor)
+        background = GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat(); setColor(surface2); setStroke(dp(1), stroke)
+        }
+        setOnClickListener { onClick() }
+    }
+
+    private fun attachScreenTouch(view: ImageView) {
+        var downAt = 0L
+        var downX = 0f
+        var downY = 0f
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downAt = System.currentTimeMillis(); downX = event.x; downY = event.y
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val held = System.currentTimeMillis() - downAt
+                    if (abs(event.x - downX) < dp(24) && abs(event.y - downY) < dp(24)) {
+                        val pct = imagePct(view, event.x, event.y)
+                        if (pct != null) {
+                            val extra = JSONObject()
+                                .put("x_pct", pct.first).put("y_pct", pct.second)
+                            if (held >= 500) extra.put("button", "right")
+                            apiAction("click_at", "", extra)
+                            handler.postDelayed({ fetchScreen() }, 450)
                         }
-                        true
                     }
+                    v.performClick()
+                    true
                 }
-
-                override fun onPageFinished(view: WebView, pageUrl: String) {
-                    injectToken(view, pageUrl)
-                }
-
-                override fun onReceivedError(
-                    view: WebView, request: WebResourceRequest, error: WebResourceError
-                ) {
-                    if (request.isForMainFrame) {
-                        webLoaded = false
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Laptop se connect nahi hua. Laptop chalu hai? Settings me address check karo.",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                }
+                else -> true
             }
+        }
+    }
 
-            webChromeClient = object : WebChromeClient() {
-                override fun onPermissionRequest(request: PermissionRequest) {
-                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
-                        PackageManager.PERMISSION_GRANTED
-                    ) {
-                        request.grant(request.resources)
+    /** FIT_CENTER letterbox hata kar asli image par percent nikalo. */
+    private fun imagePct(view: ImageView, x: Float, y: Float): Pair<Double, Double>? {
+        val d = view.drawable ?: return null
+        val iw = d.intrinsicWidth.toFloat()
+        val ih = d.intrinsicHeight.toFloat()
+        if (iw <= 0 || ih <= 0 || view.width == 0 || view.height == 0) return null
+        val scale = minOf(view.width / iw, view.height / ih)
+        val dw = iw * scale
+        val dh = ih * scale
+        val left = (view.width - dw) / 2f
+        val top = (view.height - dh) / 2f
+        val px = ((x - left) / dw * 100).toDouble()
+        val py = ((y - top) / dh * 100).toDouble()
+        if (px < 0 || px > 100 || py < 0 || py > 100) return null
+        return px to py
+    }
+
+    private fun attachPadTouch(pad: View) {
+        var lastX = 0f
+        var lastY = 0f
+        var downAt = 0L
+        var moved = 0f
+        var accX = 0f
+        var accY = 0f
+        var lastSent = 0L
+        var scrollAcc = 0f
+        pad.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastX = event.x; lastY = event.y
+                    downAt = System.currentTimeMillis(); moved = 0f
+                    accX = 0f; accY = 0f; scrollAcc = 0f
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (event.pointerCount >= 2) {
+                        val dy = event.getY(0) - lastY
+                        scrollAcc += dy
+                        if (abs(scrollAcc) > dp(28)) {
+                            val amount = if (scrollAcc > 0) 360 else -360
+                            apiAction("scroll", "", JSONObject().put("amount", amount))
+                            scrollAcc = 0f
+                        }
+                        lastX = event.getX(0); lastY = event.getY(0)
                     } else {
-                        pendingWebPermission = request
-                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+                        val dx = event.x - lastX
+                        val dy = event.y - lastY
+                        moved += abs(dx) + abs(dy)
+                        accX += dx * 1.8f; accY += dy * 1.8f
+                        lastX = event.x; lastY = event.y
+                        val now = System.currentTimeMillis()
+                        if (now - lastSent >= 60 && (abs(accX) >= 2 || abs(accY) >= 2)) {
+                            apiAction(
+                                "mouse_move", "",
+                                JSONObject().put("dx", accX.toDouble()).put("dy", accY.toDouble())
+                            )
+                            accX = 0f; accY = 0f; lastSent = now
+                        }
                     }
+                    true
                 }
-            }
-        }
-        webView = web
-        return web
-    }
-
-    private fun ensureWebLoaded(force: Boolean = false) {
-        val web = webView ?: return
-        if (baseUrl.isBlank()) return
-        if (force || !webLoaded) {
-            webLoaded = true
-            tokenInjectedForUrl = null
-            web.loadUrl("$baseUrl/")
-        }
-    }
-
-    /** Pairing code page ke localStorage me daal do, taaki dobara na maange. */
-    private fun injectToken(view: WebView, pageUrl: String) {
-        if (tokenInjectedForUrl == pageUrl) return
-        val js = """
-            (function(){
-              var t = localStorage.getItem('gabbarToken') || '';
-              if (t !== ${JSONObject.quote(token)}) {
-                localStorage.setItem('gabbarToken', ${JSONObject.quote(token)});
-                return 'set';
-              }
-              return 'ok';
-            })();
-        """.trimIndent()
-        view.evaluateJavascript(js) { result ->
-            tokenInjectedForUrl = pageUrl
-            if (result != null && result.contains("set")) {
-                view.reload()
+                MotionEvent.ACTION_UP -> {
+                    if (abs(accX) >= 2 || abs(accY) >= 2) {
+                        apiAction(
+                            "mouse_move", "",
+                            JSONObject().put("dx", accX.toDouble()).put("dy", accY.toDouble())
+                        )
+                    }
+                    val quick = System.currentTimeMillis() - downAt < 300
+                    if (quick && moved < dp(14)) {
+                        apiAction("click", "left")
+                        handler.postDelayed({ fetchScreen() }, 450)
+                    }
+                    v.performClick()
+                    true
+                }
+                else -> true
             }
         }
     }
 
-    private fun isOwnHost(uri: Uri): Boolean {
-        val base = Uri.parse(baseUrl)
-        val host = uri.host ?: return false
-        return host.equals(base.host, ignoreCase = true)
+    private val screenRunnable = object : Runnable {
+        override fun run() {
+            if (!mainVisible || !controlVisible || !resumed) return
+            fetchScreen()
+            handler.postDelayed(this, 1500)
+        }
     }
 
-    // ================================================================ API
-    /** Laptop agent ko JSON call. Callback hamesha UI thread par. */
+    private fun scheduleScreen() {
+        handler.removeCallbacks(screenRunnable)
+        handler.postDelayed(screenRunnable, 1500)
+    }
+
+    private fun fetchScreen() {
+        if (screenInFlight || baseUrl.isBlank()) return
+        screenInFlight = true
+        thread {
+            var bmp: android.graphics.Bitmap? = null
+            try {
+                val conn = URL("$baseUrl/api/screen").openConnection() as HttpURLConnection
+                conn.connectTimeout = 4000; conn.readTimeout = 6000
+                conn.setRequestProperty("X-Gabbar-Token", token)
+                if (conn.responseCode == 200) {
+                    bmp = BitmapFactory.decodeStream(conn.inputStream)
+                }
+                conn.disconnect()
+            } catch (_: Exception) {
+            }
+            val result = bmp
+            runOnUiThread {
+                screenInFlight = false
+                if (result != null) screenView?.setImageBitmap(result)
+            }
+        }
+    }
+
+    // ============================================================ API
     private fun apiCall(
-        method: String,
         path: String,
         body: JSONObject?,
-        timeoutMs: Int = 20000,
-        done: (Int, JSONObject?) -> Unit
+        timeoutMs: Int = 90000,
+        done: (JSONObject?, String?) -> Unit
     ) {
-        val url = baseUrl + path
-        val code = token
         thread {
-            var status = -1
             var json: JSONObject? = null
+            var error: String? = null
             try {
-                val conn = URL(url).openConnection() as HttpURLConnection
-                conn.requestMethod = method
-                conn.connectTimeout = timeoutMs
-                conn.readTimeout = timeoutMs
-                conn.setRequestProperty("X-Gabbar-Token", code)
-                conn.setRequestProperty("Accept", "application/json")
+                val conn = URL(baseUrl + path).openConnection() as HttpURLConnection
+                conn.connectTimeout = 5000; conn.readTimeout = timeoutMs
+                conn.setRequestProperty("X-Gabbar-Token", token)
                 if (body != null) {
+                    conn.requestMethod = "POST"
                     conn.doOutput = true
                     conn.setRequestProperty("Content-Type", "application/json")
                     conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                 }
-                status = conn.responseCode
-                val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-                if (stream != null) {
-                    val text = BufferedReader(InputStreamReader(stream, Charsets.UTF_8))
-                        .use { it.readText() }
-                    if (text.isNotBlank()) {
-                        json = try {
-                            JSONObject(text)
-                        } catch (_: Exception) {
-                            null
-                        }
-                    }
-                }
+                val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+                val text = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText()
+                json = JSONObject(text)
                 conn.disconnect()
-            } catch (_: Exception) {
-                status = -1
-                json = null
+            } catch (e: Exception) {
+                error = "Laptop se connect nahi ho raha. Laptop ON hai? Tailscale/Wi-Fi check karo."
             }
-            val finalStatus = status
-            val finalJson = json
-            runOnUiThread { done(finalStatus, finalJson) }
+            runOnUiThread { done(json, error) }
         }
     }
 
+    private fun apiAction(action: String, value: String, extra: JSONObject? = null) {
+        val body = JSONObject().put("action", action).put("value", value)
+        if (extra != null) body.put("extra", extra)
+        apiCall("/api/action", body, timeoutMs = 20000) { _, _ -> }
+    }
+
     private fun sendCommand(text: String) {
-        val command = text.trim()
-        if (command.isBlank()) return
-        addBubble(command, mine = true)
-        val thinking = addBubble("Gabbar kar raha hai...", mine = false)
-        apiCall("POST", "/api/command", JSONObject().put("text", command)) { status, json ->
+        addBubble(text, true)
+        val waiting = addBubble("Gabbar kar raha hai...", false)
+        apiCall("/api/command", JSONObject().put("text", text)) { json, error ->
+            waiting.visibility = View.GONE
             when {
-                status == 200 && json != null -> {
-                    val reply = json.optString("reply", "Ho gaya bhai.")
-                    if (json.optBoolean("needs_confirmation", false)) {
-                        thinking.text = "⚠ Ek baar pakka kar lo:"
-                        addConfirmBubble(reply, json.optString("pending_id", ""))
-                    } else {
-                        thinking.text = reply
-                    }
-                }
-                status == 401 -> thinking.text =
-                    "Pairing code galat lag raha hai. ⚙ Settings me code check karo."
-                else -> {
-                    thinking.text =
-                        "Laptop se jawab nahi aaya bhai. Laptop chalu hai? Upar status dekho — offline hai to Wi-Fi/Tailscale check karo, main khud dobara connect karne ki koshish karta rahunga."
-                    setOnline(false)
-                }
+                error != null -> addBubble(error, false)
+                json == null -> addBubble("Kuch gadbad ho gayi, dobara bolo.", false)
+                json.optBoolean("needs_confirmation") ->
+                    addConfirmBubble(
+                        json.optString("reply", "Pakka karun?"),
+                        json.optString("pending_id")
+                    )
+                else -> addBubble(json.optString("reply", "Ho gaya."), false)
             }
-            scrollChatToBottom()
             pollStatus()
-            refreshWebScreen()
         }
     }
 
     private fun confirmPending(pendingId: String) {
-        if (pendingId.isBlank()) {
-            addBubble("Ye confirmation purana ho gaya, command dobara bolo.", mine = false)
-            return
-        }
-        val thinking = addBubble("Kar raha hoon...", mine = false)
-        apiCall("POST", "/api/confirm", JSONObject().put("pending_id", pendingId)) { status, json ->
-            thinking.text = if (status == 200 && json != null) {
-                json.optString("reply", "Ho gaya bhai.")
-            } else {
-                "Laptop se jawab nahi aaya, dobara try karo."
-            }
-            scrollChatToBottom()
-            pollStatus()
-            refreshWebScreen()
+        val waiting = addBubble("Kar raha hoon...", false)
+        apiCall("/api/confirm", JSONObject().put("pending_id", pendingId)) { json, error ->
+            waiting.visibility = View.GONE
+            addBubble(error ?: json?.optString("reply", "Ho gaya.") ?: "Ho gaya.", false)
         }
     }
 
-    private fun refreshWebScreen() {
-        val web = webView ?: return
-        if (!webLoaded) return
-        web.evaluateJavascript(
-            "if (typeof refreshScreen === 'function') { refreshScreen(); }",
-            null
-        )
-    }
-
-    // ------------------------------------------------------------ status polling
     private val pollRunnable = object : Runnable {
         override fun run() {
+            if (!mainVisible || !resumed) return
             pollStatus()
-            schedulePoll()
+            handler.postDelayed(this, 5000)
         }
     }
 
     private fun schedulePoll() {
         handler.removeCallbacks(pollRunnable)
-        if (mainVisible && resumed) {
-            handler.postDelayed(pollRunnable, 5000)
-        }
+        handler.postDelayed(pollRunnable, 5000)
     }
 
     private fun pollStatus() {
-        if (!mainVisible || baseUrl.isBlank() || pollInFlight) return
+        if (pollInFlight || baseUrl.isBlank()) return
         pollInFlight = true
-        apiCall("GET", "/api/status", null, timeoutMs = 5000) { status, json ->
+        apiCall("/api/status", null, timeoutMs = 6000) { json, _ ->
             pollInFlight = false
-            if (!mainVisible) return@apiCall
-            if (status == 200 && json != null) {
+            if (json != null && json.optBoolean("ok", true)) {
                 setOnline(true)
-                updateStatusCard(json)
-            } else if (status == 401) {
-                setOnline(false)
-                headerStatus?.text = "  Pairing code galat hai — ⚙ Settings check karo"
-            } else {
-                setOnline(false)
-            }
+                updateStatus(json)
+            } else setOnline(false)
         }
     }
 
     private fun setOnline(nowOnline: Boolean) {
         val was = online
         online = nowOnline
-        onlineDot?.background = circleDrawable(if (nowOnline) green else red)
-        headerStatus?.text = if (nowOnline) {
-            "  Online hai — " + connectionTypeShort()
-        } else {
-            "  Offline — dobara connect kar raha hoon..."
-        }
+        val type = connectionTypeShort()
+        headerStatus?.text = if (nowOnline) "🟢 Online — $type" else "🔴 Offline — dobara connect kar raha hoon"
         headerStatus?.setTextColor(if (nowOnline) green else red)
         if (was == false && nowOnline) {
-            Toast.makeText(this, "Gabbar phir online ho gaya bhai ✅", Toast.LENGTH_SHORT).show()
-            if (webLoaded) ensureWebLoaded(force = true)
+            Toast.makeText(this, "Laptop connect ho gaya", Toast.LENGTH_SHORT).show()
+            if (controlVisible) fetchScreen()
         }
     }
 
-    private fun updateStatusCard(json: JSONObject) {
-        val computer = json.optString("computer", "Laptop")
-        val version = json.optString("version", "")
-        laptopNameText?.text = "💻 $computer" + if (version.isNotBlank()) "  ·  Gabbar v$version" else ""
-        connTypeText?.text = connectionTypeLabel() + "  ·  " + baseUrl
+    private fun updateStatus(json: JSONObject) {
+        laptopName = json.optString("computer", "Laptop")
         val battery = json.optString("battery", "")
-        batteryText?.text = "🔋 Battery: " + if (battery.isNotBlank()) battery else "—"
-        aiText?.text = "🧠 AI: " + if (json.optBoolean("ai_connected", false)) "Connected ✅" else "Local mode"
-        readerText?.text = "👀 Screen reader: " +
-            if (json.optBoolean("screen_reader", true)) "ON" else "Band"
-        val window = json.optString("screen_window", "")
-        windowText?.text = "🪟 " + if (window.isNotBlank()) window.take(28) else "—"
-    }
-
-    private fun connectionTypeLabel(): String {
-        val uri = Uri.parse(baseUrl)
-        val host = uri.host ?: return "Laptop se connect"
-        return when {
-            uri.scheme.equals("https", ignoreCase = true) ->
-                "🔗 HTTPS link — kahin se bhi chalega"
-            isTailscaleHost(host) ->
-                "🌍 Tailscale — ghar ke bahar se bhi chalega"
-            else -> "🏠 Ghar ka Wi-Fi"
-        }
+        val ai = if (json.optBoolean("ai_connected")) "AI ✅" else "AI band"
+        val reader = if (json.optBoolean("screen_reader")) "Screen 👀" else "Screen band"
+        statusLine = listOf(
+            "💻 $laptopName",
+            if (battery.isNotBlank()) "🔋 $battery" else "",
+            ai, reader
+        ).filter { it.isNotBlank() }.joinToString("  ·  ")
+        agentStatus?.text = statusLine
+        controlStatus?.text = statusLine
     }
 
     private fun connectionTypeShort(): String {
-        val uri = Uri.parse(baseUrl)
-        val host = uri.host ?: return ""
+        val host = try {
+            URL(baseUrl).host ?: ""
+        } catch (_: Exception) {
+            ""
+        }
         return when {
-            uri.scheme.equals("https", ignoreCase = true) -> "HTTPS"
+            baseUrl.startsWith("https://") -> "HTTPS link"
             isTailscaleHost(host) -> "Tailscale"
             else -> "Wi-Fi"
         }
@@ -978,106 +783,88 @@ class MainActivity : Activity() {
     private fun testConnection(url: String, code: String, done: (Boolean, String) -> Unit) {
         thread {
             var ok = false
-            var message = "Laptop se connect nahi hua."
+            var msg = "Connect nahi hua. Address aur pairing code check karo, laptop par Gabbar chalu hai?"
             try {
                 val conn = URL("$url/api/status").openConnection() as HttpURLConnection
-                conn.connectTimeout = 7000
-                conn.readTimeout = 7000
+                conn.connectTimeout = 6000; conn.readTimeout = 6000
                 conn.setRequestProperty("X-Gabbar-Token", code)
                 when (conn.responseCode) {
                     200 -> ok = true
-                    401 -> message =
-                        "Pairing code galat hai. Laptop ke Gabbar page par dikhne wala code daalo."
-                    else -> message =
-                        "Laptop ne jawab diya lekin kuch gadbad hai (code ${conn.responseCode})."
+                    401 -> msg = "Pairing code galat hai. Laptop page wala code daalo."
                 }
                 conn.disconnect()
             } catch (_: Exception) {
-                message = "Laptop nahi mila. Check karo: laptop chalu hai, Gabbar chal raha hai, " +
-                    "address sahi hai. Ghar par ho to dono ek Wi-Fi par rakho; bahar ho to dono par Tailscale ON rakho."
             }
-            runOnUiThread { done(ok, message) }
+            runOnUiThread { done(ok, msg) }
         }
     }
 
-    // ================================================================ voice
+    // ============================================================ voice
     private fun toggleListening() {
-        if (listening) {
-            stopListening()
-            voiceStatus?.text = ""
-            return
-        }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_LISTEN)
-            return
-        }
-        startListening()
+        if (listening) stopListening() else startListening()
     }
 
     private fun startListening() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
+            return
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            Toast.makeText(
-                this,
-                "Is phone par voice recognition nahi hai, likh kar command do.",
-                Toast.LENGTH_LONG
-            ).show()
+            Toast.makeText(this, "Is phone me voice recognition nahi hai", Toast.LENGTH_SHORT).show()
             return
         }
         listening = true
         updateMicButton()
-        voiceStatus?.text = "🔴 Sun raha hoon... bolo: \"Gabbar click\", \"Chrome kholo\", \"screen padho\" (band karne ko 🎤 phir dabao)"
-
-        speech?.destroy()
-        speech = SpeechRecognizer.createSpeechRecognizer(this).apply {
-            setRecognitionListener(object : RecognitionListener {
-                override fun onResults(results: Bundle?) {
-                    val heard = results
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()?.trim().orEmpty()
-                    if (heard.isNotBlank()) {
-                        voiceStatus?.text = "🎤 Suna: \"$heard\""
-                        sendCommand(heard)
-                    }
-                    restartListeningSoon()
-                }
-
-                override fun onError(error: Int) {
-                    if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                        stopListening()
-                        voiceStatus?.text = "Mic ki permission bina voice nahi chalega."
-                    } else {
-                        // Chup rehne par timeout aata hai - hamesha sunte raho
-                        restartListeningSoon()
-                    }
-                }
-
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val partial = partialResults
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()?.trim().orEmpty()
-                    if (partial.isNotBlank() && listening) {
-                        voiceStatus?.text = "🎤 \"$partial...\""
-                    }
-                }
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-        }
         listenOnce()
     }
 
     private fun listenOnce() {
         if (!listening) return
+        speech?.destroy()
+        speech = SpeechRecognizer.createSpeechRecognizer(this)
+        speech?.setRecognitionListener(object : RecognitionListener {
+            override fun onResults(results: Bundle?) {
+                val text = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()?.trim().orEmpty()
+                if (text.isNotEmpty()) {
+                    voiceStatus?.text = "Suna: $text"
+                    sendCommand(text)
+                }
+                restartListeningSoon()
+            }
+
+            override fun onError(error: Int) {
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    stopListening()
+                    Toast.makeText(this@MainActivity, "Mic ki permission do", Toast.LENGTH_SHORT).show()
+                } else restartListeningSoon()
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                val text = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull().orEmpty()
+                if (text.isNotEmpty()) {
+                    voiceStatus?.visibility = View.VISIBLE
+                    voiceStatus?.text = "🎤 $text"
+                }
+            }
+
+            override fun onReadyForSpeech(params: Bundle?) {
+                voiceStatus?.visibility = View.VISIBLE
+                voiceStatus?.text = "🎤 Sun raha hoon... bolo"
+            }
+
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         }
         try {
@@ -1089,24 +876,24 @@ class MainActivity : Activity() {
 
     private fun restartListeningSoon() {
         if (!listening) return
-        handler.postDelayed({ if (listening) listenOnce() }, 600)
+        handler.postDelayed({ if (listening) listenOnce() }, 700)
     }
 
     private fun stopListening() {
         listening = false
-        updateMicButton()
         try {
             speech?.stopListening()
+            speech?.destroy()
         } catch (_: Exception) {
         }
-        speech?.destroy()
         speech = null
+        voiceStatus?.visibility = View.GONE
+        updateMicButton()
     }
 
     private fun updateMicButton() {
-        val mic = micButton ?: return
-        mic.text = if (listening) "🔴" else "🎤"
-        mic.background = GradientDrawable().apply {
+        micButton?.text = if (listening) "⏹" else "🎤"
+        micButton?.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(if (listening) red else gold)
         }
@@ -1116,116 +903,79 @@ class MainActivity : Activity() {
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        val granted = grantResults.isNotEmpty() &&
-            grantResults[0] == PackageManager.PERMISSION_GRANTED
-        when (requestCode) {
-            REQ_MIC -> {
-                val request = pendingWebPermission
-                if (request != null) {
-                    if (granted) request.grant(request.resources) else request.deny()
-                }
-                pendingWebPermission = null
-            }
-            REQ_MIC_LISTEN -> {
-                if (granted) startListening()
-                else Toast.makeText(this, "Mic ki permission bina voice nahi chalega.", Toast.LENGTH_LONG).show()
-            }
+        if (requestCode == 7 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            startListening()
         }
     }
 
-    // ================================================================ address
-    /**
-     * Teen tarah ke address accept hote hain:
-     *  "192.168.1.5" / "100.101.102.103" / "192.168.1.5:8765"  -> http://host:8765
-     *  "https://kuch-bhi.example.com" (tunnel/hosted link)     -> waisa ka waisa
-     *  "mera-laptop.trycloudflare.com" (bina scheme wala naam) -> https://naam
-     * Public http:// link reject hota hai (bina encryption ke control nahi).
-     */
+    // ============================================================ address
     private fun parseAddress(raw: String): String? {
-        var value = raw.trim().trimEnd('/')
-        if (value.isBlank()) return null
-        val lower = value.lowercase()
-        val hasScheme = lower.startsWith("http://") || lower.startsWith("https://")
-        if (!hasScheme) {
-            val hostPart = value.substringBefore('/').substringBefore(':')
-            value = if (isPrivateHost(hostPart)) "http://$value" else "https://$value"
-        }
-        return try {
-            val uri = Uri.parse(value)
-            val scheme = uri.scheme?.lowercase() ?: return null
-            val host = uri.host ?: return null
-            if (uri.userInfo != null) return null
-            val path = (uri.path ?: "").trimEnd('/')
-            when (scheme) {
-                "https" -> {
-                    val portPart = if (uri.port > 0) ":${uri.port}" else ""
-                    "https://$host$portPart$path"
-                }
-                "http" -> {
-                    if (!isPrivateHost(host)) return null
-                    val port = if (uri.port > 0) uri.port else 8765
-                    "http://$host:$port$path"
-                }
-                else -> null
+        val text = raw.trim().trimEnd('/')
+        if (text.isEmpty()) return null
+        if (text.startsWith("https://", ignoreCase = true)) return text
+        if (text.startsWith("http://", ignoreCase = true)) {
+            val host = try {
+                URL(text).host ?: return null
+            } catch (_: Exception) {
+                return null
             }
-        } catch (_: Exception) {
-            null
+            return if (isPrivateHost(host)) text else null
+        }
+        // Bina scheme: IP hai to http + port, hostname hai to https
+        val hostPart = text.substringBefore('/').substringBefore(':')
+        val isIp = hostPart.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))
+        return when {
+            isIp && isPrivateHost(hostPart) ->
+                if (text.contains(':')) "http://$text" else "http://$text:8765"
+            isIp -> null
+            hostPart.contains('.') -> "https://$text"
+            else -> null
         }
     }
 
-    /** Ghar ke network / Tailscale wale address. */
     private fun isPrivateHost(host: String): Boolean {
-        val h = host.lowercase()
-        if (h == "localhost" || h.endsWith(".local")) return true
-        val parts = h.split(".")
+        if (host == "localhost" || host.endsWith(".local")) return true
+        val parts = host.split('.').mapNotNull { it.toIntOrNull() }
         if (parts.size != 4) return false
-        val nums = parts.map { it.toIntOrNull() ?: return false }
-        if (nums.any { it !in 0..255 }) return false
-        return when (nums[0]) {
-            10, 127 -> true
-            192 -> nums[1] == 168
-            172 -> nums[1] in 16..31
-            100 -> nums[1] in 64..127 // Tailscale
+        return when (parts[0]) {
+            192 -> parts[1] == 168
+            10 -> true
+            172 -> parts[1] in 16..31
+            100 -> true
+            127 -> true
             else -> false
         }
     }
 
-    private fun isTailscaleHost(host: String): Boolean {
-        val parts = host.split(".")
-        if (parts.size != 4) return false
-        val first = parts[0].toIntOrNull() ?: return false
-        val second = parts[1].toIntOrNull() ?: return false
-        return first == 100 && second in 64..127
-    }
+    private fun isTailscaleHost(host: String): Boolean = host.startsWith("100.")
 
-    // ================================================================ UI helpers
+    // ============================================================ helpers
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private fun spacer(heightDp: Int): View = View(this).apply {
-        layoutParams = LinearLayout.LayoutParams(1, dp(heightDp))
+    private fun column(bg: Int): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        if (bg != Color.TRANSPARENT) setBackgroundColor(bg)
     }
 
-    private fun circleDrawable(color: Int): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.OVAL
-        setColor(color)
+    private fun row(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+    }
+
+    private fun spacer(heightDp: Int): View = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(-1, dp(heightDp))
     }
 
     private fun cardDrawable(): GradientDrawable = GradientDrawable().apply {
-        setColor(surface)
-        cornerRadius = dp(18).toFloat()
-        setStroke(dp(1), stroke)
+        cornerRadius = dp(12).toFloat(); setColor(surface); setStroke(dp(1), stroke)
     }
 
     private fun label(
-        text: String, sizeSp: Float, color: Int,
+        text: String, size: Float, color: Int,
         bold: Boolean = false, center: Boolean = false
     ): TextView = TextView(this).apply {
-        this.text = text
-        textSize = sizeSp
-        setTextColor(color)
-        if (bold) setTypeface(typeface, Typeface.BOLD)
+        this.text = text; textSize = size; setTextColor(color)
+        if (bold) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         if (center) gravity = Gravity.CENTER_HORIZONTAL
-        setPadding(0, dp(3), 0, dp(3))
     }
 
     private fun input(hint: String, value: String, inputType: Int): EditText =
@@ -1235,96 +985,51 @@ class MainActivity : Activity() {
             this.inputType = inputType
             setTextColor(textColor)
             setHintTextColor(muted)
-            textSize = 16f
+            textSize = 15f
             background = GradientDrawable().apply {
-                setColor(surface)
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), stroke)
+                cornerRadius = dp(12).toFloat(); setColor(surface); setStroke(dp(1), stroke)
             }
-            setPadding(dp(14), dp(13), dp(14), dp(13))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
         }
 
     private fun goldButton(text: String): Button = Button(this).apply {
-        this.text = text
-        textSize = 16f
-        setTypeface(typeface, Typeface.BOLD)
+        this.text = text; textSize = 15f; isAllCaps = false
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         setTextColor(Color.BLACK)
         background = GradientDrawable().apply {
-            setColor(gold)
-            cornerRadius = dp(14).toFloat()
+            cornerRadius = dp(12).toFloat(); setColor(gold)
         }
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(54)
-        )
+        layoutParams = LinearLayout.LayoutParams(-1, dp(52))
     }
 
-    private fun ghostButton(
-        text: String,
-        danger: Boolean = false,
-        onClick: () -> Unit
-    ): Button = Button(this).apply {
-        this.text = text
-        textSize = 15f
-        setTextColor(if (danger) red else textColor)
+    private fun ghostButton(text: String): Button = Button(this).apply {
+        this.text = text; textSize = 15f; isAllCaps = false
+        setTextColor(textColor)
         background = GradientDrawable().apply {
-            setColor(surface2)
-            cornerRadius = dp(14).toFloat()
-            setStroke(dp(1), if (danger) red else stroke)
+            cornerRadius = dp(12).toFloat(); setColor(surface2); setStroke(dp(1), stroke)
         }
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(50)
-        )
-        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(-1, dp(52))
     }
 
     private fun smallButton(text: String, onClick: () -> Unit): Button = Button(this).apply {
-        this.text = text
-        textSize = 15f
+        this.text = text; textSize = 17f; isAllCaps = false
         setTextColor(textColor)
         background = GradientDrawable().apply {
-            setColor(surface2)
-            cornerRadius = dp(10).toFloat()
-            setStroke(dp(1), stroke)
+            cornerRadius = dp(12).toFloat(); setColor(surface2); setStroke(dp(1), stroke)
         }
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)
-        ).apply { leftMargin = dp(6) }
-        setPadding(dp(12), 0, dp(12), 0)
+        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
         setOnClickListener { onClick() }
     }
 
-    private fun infoCard(title: String, body: String): View =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardDrawable()
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            addView(label(title, 15f, gold, bold = true))
-            addView(label(body, 13f, muted))
-        }
-
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        val web = webView
-        if (mainVisible && controlPane?.visibility == View.VISIBLE &&
-            web != null && web.canGoBack()
-        ) {
-            web.goBack()
-        } else if (mainVisible && controlPane?.visibility == View.VISIBLE) {
-            showPane(agent = true)
-        } else {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
-        }
+        if (mainVisible && controlVisible) showPane(true) else super.onBackPressed()
     }
 
     companion object {
         private const val KEY_ADDRESS = "address"
         private const val KEY_URL = "url"
         private const val KEY_TOKEN = "token"
-        private const val REQ_MIC = 101
-        private const val REQ_MIC_LISTEN = 102
     }
 }
