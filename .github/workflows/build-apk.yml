@@ -29,7 +29,22 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Stable keystore cache lao
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/gabbar.keystore
+          key: gabbar-stable-keystore-v1
+      - name: Stable keystore banao agar na ho
+        run: |
+          if [ ! -f "$RUNNER_TEMP/gabbar.keystore" ]; then
+            keytool -genkeypair -v -keystore "$RUNNER_TEMP/gabbar.keystore" -alias gabbar -keyalg RSA -keysize 2048 -validity 10000 -storepass gabbar-sign-2026 -keypass gabbar-sign-2026 -dname "CN=Gabbar, O=Gabbar, C=IN"
+          fi
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/gabbar.keystore" >> "$GITHUB_ENV"
       - name: Debug APK banao
+        env:
+          KEYSTORE_PASSWORD: gabbar-sign-2026
+          KEY_ALIAS: gabbar
+          KEY_PASSWORD: gabbar-sign-2026
         run: gradle :app:assembleDebug --stacktrace
       - name: APK ka naam Gabbar-Phone.apk karo
         run: cp app/build/outputs/apk/debug/app-debug.apk Gabbar-Phone.apk
