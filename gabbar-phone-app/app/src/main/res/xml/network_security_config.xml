@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Laptop agent ghar ke Wi-Fi / Tailscale par http (bina TLS) chalata hai,
+  isliye cleartext chahiye. Android config me IP range (192.168.x.x) wildcard
+  nahi hota, isliye base me allow hai - lekin app khud sirf private/local
+  address (192.168.*, 10.*, 172.16-31.*, 100.64-127.* Tailscale, localhost,
+  *.local) par hi http accept karta hai. Public address ke liye sirf
+  https:// link chalega, public http app reject kar deta hai.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
