@@ -2,6 +2,8 @@ package com.gabbar.phone
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,9 +11,11 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -19,35 +23,35 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.GridLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
 /**
- * Gabbar phone app v3 - ek screen, sab saath.
- *
- * AI Agent tab: patli status line, chips, chat, mic + input.
- * Live Control tab (poora native, WebView nahi, scroll nahi):
- *   upar live laptop screen (tap = click, long-press = right click),
- *   uske just neeche touchpad (drag = mouse, tap = click,
- *   do ungli = scroll), click/scroll buttons, aur neeche chipki
- *   keyboard bar (type + Enter/Backspace/Esc/Tab).
- *
- * Connect: Wi-Fi IP / Tailscale 100.x IP (http, port 8765) ya
- * poora HTTPS link. Pairing code X-Gabbar-Token header se jaata hai.
+ * Gabbar phone app v4 EXTREME.
+ * Clean English UI. Tabs: Agent | Control | Apps | More.
+ * Setup and Settings live inside More - no instruction paragraphs on screen.
+ * Stable connection handling: slow polling with backoff, Offline only
+ * after two missed checks, adaptive screen quality on Control tab only.
  */
 class MainActivity : Activity() {
 
@@ -57,18 +61,19 @@ class MainActivity : Activity() {
     private var baseUrl = ""
     private var token = ""
     private var online: Boolean? = null
+    private var failCount = 0
+    private var pollDelayMs = 12000L
     private var mainVisible = false
-    private var controlVisible = false
+    private var currentTab = 0
     private var resumed = false
     private var pollInFlight = false
     private var screenInFlight = false
     private var laptopName = "Laptop"
     private var statusLine = ""
+    private var pendingIntentAction = ""
 
-    private var agentPane: View? = null
-    private var controlPane: View? = null
-    private var agentTabBtn: Button? = null
-    private var controlTabBtn: Button? = null
+    private val panes = arrayOfNulls<View>(4)
+    private val tabBtns = arrayOfNulls<Button>(4)
     private var headerStatus: TextView? = null
     private var agentStatus: TextView? = null
     private var controlStatus: TextView? = null
@@ -78,6 +83,15 @@ class MainActivity : Activity() {
     private var micButton: Button? = null
     private var voiceStatus: TextView? = null
     private var screenView: ImageView? = null
+    private var appsGrid: GridLayout? = null
+    private var appsStatus: TextView? = null
+    private var systemCard: TextView? = null
+    private var historyBox: LinearLayout? = null
+    private var routinesBox: LinearLayout? = null
+    private var alwaysOnView: View? = null
+    private var alwaysOnClock: TextView? = null
+    private var alwaysOnStatus: TextView? = null
+    private var appNames = listOf<String>()
 
     private var speech: SpeechRecognizer? = null
     private var listening = false
@@ -86,25 +100,37 @@ class MainActivity : Activity() {
     private val surface = Color.parseColor("#13131B")
     private val surface2 = Color.parseColor("#1C1C28")
     private val stroke = Color.parseColor("#2E2E40")
-    private val gold = Color.parseColor("#F5C518")
     private val textColor = Color.parseColor("#F4F4F8")
     private val muted = Color.parseColor("#9A9AB0")
     private val green = Color.parseColor("#2ECC71")
     private val red = Color.parseColor("#E74C3C")
+    private var accent = Color.parseColor("#F5C518")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        accent = prefs.getInt(KEY_ACCENT, accent)
         baseUrl = prefs.getString(KEY_URL, "") ?: ""
         token = prefs.getString(KEY_TOKEN, "") ?: ""
+        pendingIntentAction = intent?.data?.host ?: ""
         if (baseUrl.isNotBlank() && token.isNotBlank()) showMain() else showSetup()
+        applyKeepAwake()
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingIntentAction = intent?.data?.host ?: ""
+        if (mainVisible) handlePendingIntent()
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
+        applyKeepAwake()
         if (mainVisible) {
             pollStatus(); schedulePoll()
-            if (controlVisible) scheduleScreen()
+            if (currentTab == 1) scheduleScreen()
+            if (prefs.getBoolean(KEY_ALWAYS_LISTEN, false) && !listening) startListening()
         }
     }
 
@@ -112,6 +138,7 @@ class MainActivity : Activity() {
         resumed = false
         handler.removeCallbacks(pollRunnable)
         handler.removeCallbacks(screenRunnable)
+        handler.removeCallbacks(clockRunnable)
         super.onPause()
     }
 
@@ -119,97 +146,158 @@ class MainActivity : Activity() {
         mainVisible = false
         handler.removeCallbacks(pollRunnable)
         handler.removeCallbacks(screenRunnable)
+        handler.removeCallbacks(clockRunnable)
         stopListening()
         super.onDestroy()
+    }
+
+    private fun handlePendingIntent() {
+        when (pendingIntentAction) {
+            "voice" -> { showTab(0); handler.postDelayed({ startListening() }, 400) }
+            "control" -> showTab(1)
+            "lock" -> sendCommand("lock the laptop", echo = false)
+        }
+        pendingIntentAction = ""
     }
 
     // ============================================================ setup
     private fun showSetup() {
         mainVisible = false
-        controlVisible = false
         handler.removeCallbacks(pollRunnable)
         handler.removeCallbacks(screenRunnable)
         stopListening()
-
-        val root = column(black).apply { setPadding(dp(22), dp(36), dp(22), dp(22)) }
-        root.addView(ImageView(this).apply {
+        val root = ScrollView(this).apply { setBackgroundColor(black) }
+        val col = column(Color.TRANSPARENT).apply { setPadding(dp(22), dp(36), dp(22), dp(22)) }
+        root.addView(col)
+        col.addView(ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
             layoutParams = LinearLayout.LayoutParams(dp(84), dp(84)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
         })
-        root.addView(label("Gabbar", 30f, textColor, bold = true, center = true))
-        root.addView(label("Laptop ka address aur pairing code daalo", 14f, muted, center = true))
-        root.addView(spacer(18))
+        col.addView(label("Gabbar", 30f, textColor, bold = true, center = true))
+        col.addView(spacer(20))
+        buildConnectionForm(col) { showMain() }
+        setContentView(root)
+    }
 
+    /** Connection + API key form, used by first Setup and More > Setup. */
+    private fun buildConnectionForm(parent: LinearLayout, onConnected: () -> Unit) {
         val addressInput = input(
-            "192.168.1.5  ya  100.64.57.72  ya  https://...",
+            "192.168.1.5  or  100.64.57.72  or  https://...",
             prefs.getString(KEY_ADDRESS, "") ?: "",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         )
         val codeInput = input(
-            "Pairing code",
-            prefs.getString(KEY_TOKEN, "") ?: "",
+            "Pairing code", prefs.getString(KEY_TOKEN, "") ?: "",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
         )
-        root.addView(label("Address", 13f, gold, bold = true))
-        root.addView(addressInput)
-        root.addView(spacer(10))
-        root.addView(label("Pairing code", 13f, gold, bold = true))
-        root.addView(codeInput)
+        parent.addView(sectionLabel("Laptop address"))
+        parent.addView(addressInput)
+        parent.addView(spacer(10))
+        parent.addView(sectionLabel("Pairing code"))
+        parent.addView(codeInput)
         val status = label("", 13f, muted).apply { setPadding(0, dp(10), 0, dp(4)) }
-        root.addView(status)
-
-        val connect = goldButton("Connect karo")
+        parent.addView(status)
+        val connect = accentButton("Test & Connect")
         connect.setOnClickListener {
             val raw = addressInput.text.toString().trim()
             val parsed = parseAddress(raw)
             val code = codeInput.text.toString().trim().uppercase()
             when {
-                parsed == null -> status.text =
-                    "Address samajh nahi aaya. 192.168... / 100.... / https:// link daalo."
-                code.length < 6 -> status.text = "Pairing code daalo, laptop page par dikhta hai."
+                parsed == null -> status.text = "Address not recognized."
+                code.length < 6 -> status.text = "Enter the pairing code from the laptop."
                 else -> {
-                    status.text = "Connect ho raha hai..."
+                    status.text = "Connecting..."
                     connect.isEnabled = false
                     testConnection(parsed, code) { ok, msg ->
                         connect.isEnabled = true
                         if (ok) {
                             prefs.edit().putString(KEY_ADDRESS, raw)
                                 .putString(KEY_URL, parsed).putString(KEY_TOKEN, code).apply()
-                            baseUrl = parsed; token = code; online = null
-                            showMain()
+                            baseUrl = parsed; token = code; online = null; failCount = 0
+                            status.text = "Connected."
+                            onConnected()
                         } else status.text = msg
                     }
                 }
             }
         }
-        root.addView(connect)
-        setContentView(root)
-    }
+        parent.addView(connect)
+        parent.addView(spacer(18))
 
-    private fun showSettings() {
-        val root = column(black).apply { setPadding(dp(22), dp(30), dp(22), dp(22)) }
-        root.addView(label("Settings", 24f, textColor, bold = true))
-        root.addView(label("Address: " + (prefs.getString(KEY_ADDRESS, "") ?: ""), 14f, muted))
-        root.addView(spacer(16))
-        root.addView(goldButton("Address / code badlo").apply {
-            setOnClickListener { showSetup() }
-        })
-        root.addView(spacer(10))
-        root.addView(ghostButton("Disconnect (sab bhool jao)").apply {
-            setOnClickListener {
-                prefs.edit().clear().apply()
-                baseUrl = ""; token = ""; online = null
-                showSetup()
+        parent.addView(sectionLabel("AI API key"))
+        val keyInput = input(
+            "Gemini API key", "",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        )
+        parent.addView(keyInput)
+        parent.addView(spacer(10))
+        parent.addView(sectionLabel("AI model"))
+        val modelInput = input(
+            "gemini-2.5-flash", prefs.getString(KEY_MODEL, "gemini-2.5-flash") ?: "",
+            InputType.TYPE_CLASS_TEXT
+        )
+        parent.addView(modelInput)
+        val modelRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val modelScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(modelRow)
+        }
+        parent.addView(spacer(8))
+        parent.addView(modelScroll)
+        val aiStatus = label("", 13f, muted).apply { setPadding(0, dp(8), 0, dp(4)) }
+        val loadModels = ghostButton("Load models")
+        loadModels.setOnClickListener {
+            if (baseUrl.isBlank()) { aiStatus.text = "Connect to the laptop first."; return@setOnClickListener }
+            aiStatus.text = "Loading..."
+            apiCall("/api/models", null, timeoutMs = 20000) { json, error ->
+                val models = extractStrings(json, listOf("models", "items", "data"))
+                if (models.isEmpty()) {
+                    aiStatus.text = error ?: "No models returned. Type a model name."
+                } else {
+                    aiStatus.text = ""
+                    modelRow.removeAllViews()
+                    models.take(12).forEach { m ->
+                        modelRow.addView(chipButton(m) { modelInput.setText(m) })
+                    }
+                    modelScroll.visibility = View.VISIBLE
+                }
             }
-        })
-        root.addView(spacer(10))
-        root.addView(ghostButton("Wapas").apply { setOnClickListener { showMain() } })
-        setContentView(root)
+        }
+        parent.addView(loadModels)
+        parent.addView(spacer(8))
+        val saveAi = accentButton("Save AI settings")
+        saveAi.setOnClickListener {
+            if (baseUrl.isBlank()) { aiStatus.text = "Connect to the laptop first."; return@setOnClickListener }
+            val key = keyInput.text.toString().trim()
+            val model = modelInput.text.toString().trim()
+            if (key.isEmpty() && model.isEmpty()) { aiStatus.text = "Nothing to save."; return@setOnClickListener }
+            aiStatus.text = "Saving..."
+            val body = JSONObject()
+            if (key.isNotEmpty()) {
+                body.put("gemini_api_key", key)
+                body.put("api_key", key)
+            }
+            if (model.isNotEmpty()) {
+                body.put("gemini_model", model)
+                body.put("model", model)
+            }
+            apiCall("/api/settings", body, timeoutMs = 20000) { json, error ->
+                if (json != null && json.optBoolean("ok", true)) {
+                    if (model.isNotEmpty()) prefs.edit().putString(KEY_MODEL, model).apply()
+                    keyInput.setText("")
+                    aiStatus.text = "Saved. AI is ready."
+                    pollStatus()
+                } else aiStatus.text = error ?: "Could not save. Update the laptop agent."
+            }
+        }
+        parent.addView(saveAi)
+        parent.addView(aiStatus)
     }
 
-    // ============================================================ main
+    // ============================================================ main shell
     private fun showMain() {
         mainVisible = true
         val root = column(black)
@@ -226,44 +314,48 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             setPadding(dp(10), 0, 0, 0)
         }
-        titleBox.addView(label("Gabbar AI Agent", 17f, textColor, bold = true))
-        headerStatus = label("Connect ho raha hai...", 12f, muted)
+        titleBox.addView(label("Gabbar", 17f, textColor, bold = true))
+        headerStatus = label("Connecting...", 12f, muted)
         titleBox.addView(headerStatus)
         header.addView(titleBox)
-        header.addView(smallButton("⚙") { showSettings() })
+        header.addView(smallButton("◐") { showAlwaysOn() })
         root.addView(header)
 
-        val tabs = row().apply { setPadding(dp(12), dp(4), dp(12), dp(8)) }
-        agentTabBtn = tabButton("🤖 AI Agent") { showPane(true) }
-        controlTabBtn = tabButton("🖥 Live Control") { showPane(false) }
-        tabs.addView(agentTabBtn, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
-            marginEnd = dp(8)
-        })
-        tabs.addView(controlTabBtn, LinearLayout.LayoutParams(0, dp(46), 1f))
-        root.addView(tabs)
+        panes[0] = buildAgentPane()
+        panes[1] = buildControlPane()
+        panes[2] = buildAppsPane()
+        panes[3] = buildMorePane()
+        panes.forEach { root.addView(it, LinearLayout.LayoutParams(-1, 0, 1f)) }
 
-        agentPane = buildAgentPane()
-        controlPane = buildControlPane()
-        root.addView(agentPane, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(controlPane, LinearLayout.LayoutParams(-1, 0, 1f))
+        val tabs = row().apply { setPadding(dp(10), dp(6), dp(10), dp(10)) }
+        listOf("Agent", "Control", "Apps", "More").forEachIndexed { i, name ->
+            tabBtns[i] = tabButton(name) { showTab(i) }
+            tabs.addView(tabBtns[i], LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                if (i < 3) marginEnd = dp(6)
+            })
+        }
+        root.addView(tabs)
         setContentView(root)
-        showPane(true)
+        showTab(0)
         pollStatus(); schedulePoll()
+        handlePendingIntent()
     }
 
-    private fun showPane(agent: Boolean) {
-        controlVisible = !agent
-        agentPane?.visibility = if (agent) View.VISIBLE else View.GONE
-        controlPane?.visibility = if (agent) View.GONE else View.VISIBLE
-        styleTab(agentTabBtn, agent)
-        styleTab(controlTabBtn, !agent)
-        if (controlVisible) {
+    private fun showTab(index: Int) {
+        currentTab = index
+        panes.forEachIndexed { i, pane ->
+            pane?.visibility = if (i == index) View.VISIBLE else View.GONE
+            styleTab(tabBtns[i], i == index)
+        }
+        if (index == 1) {
             fetchScreen(); scheduleScreen()
         } else handler.removeCallbacks(screenRunnable)
+        if (index == 2 && appNames.isEmpty()) loadApps()
+        if (index == 3) { loadSystem(); loadHistory(); loadRoutines() }
     }
 
     private fun tabButton(text: String, onClick: () -> Unit): Button = Button(this).apply {
-        this.text = text; textSize = 15f; isAllCaps = false
+        this.text = text; textSize = 14f; isAllCaps = false
         setOnClickListener { onClick() }
     }
 
@@ -271,17 +363,18 @@ class MainActivity : Activity() {
         button ?: return
         button.background = GradientDrawable().apply {
             cornerRadius = dp(14).toFloat()
-            setColor(if (selected) gold else surface2)
-            setStroke(dp(1), if (selected) gold else stroke)
+            setColor(if (selected) accent else surface2)
+            setStroke(dp(1), if (selected) accent else stroke)
         }
         button.setTextColor(if (selected) Color.BLACK else textColor)
-        button.typeface = Typeface.create(Typeface.DEFAULT, if (selected) Typeface.BOLD else Typeface.NORMAL)
+        button.typeface = Typeface.create(
+            Typeface.DEFAULT, if (selected) Typeface.BOLD else Typeface.NORMAL
+        )
     }
 
-    // ============================================================ AI tab
+    // ============================================================ Agent tab
     private fun buildAgentPane(): View {
-        val pane = column(Color.TRANSPARENT).apply { setPadding(dp(12), 0, dp(12), dp(10)) }
-
+        val pane = column(Color.TRANSPARENT).apply { setPadding(dp(12), 0, dp(12), dp(8)) }
         agentStatus = label("", 13f, muted).apply {
             background = cardDrawable()
             setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -290,16 +383,25 @@ class MainActivity : Activity() {
         pane.addView(agentStatus)
         pane.addView(spacer(8))
 
+        val media = row()
+        listOf(
+            "⏮" to "previous track", "⏯" to "play pause",
+            "⏭" to "next track", "🔉" to "volume down", "🔊" to "volume up"
+        ).forEachIndexed { i, (icon, command) ->
+            media.addView(controlButton(icon) { sendCommand(command, echo = false) },
+                weightParams(last = i == 4))
+        }
+        pane.addView(media)
+        pane.addView(spacer(8))
+
         val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         listOf(
-            "👀 Screen padho" to "screen padho",
-            "📸 Screenshot" to "screenshot lo",
-            "🌐 Chrome" to "chrome kholo",
-            "▶️ YouTube" to "youtube kholo",
-            "🔊 Volume +" to "volume badhao",
-            "🔉 Volume −" to "volume kam karo",
-            "⏎ Enter" to "Gabbar enter",
-            "🔒 Lock" to "laptop lock karo"
+            "Read screen" to "read the screen",
+            "Screenshot" to "take a screenshot",
+            "Chrome" to "open chrome",
+            "YouTube" to "open youtube",
+            "Enter" to "press enter",
+            "Lock PC" to "lock the laptop"
         ).forEach { (labelText, command) ->
             chips.addView(chipButton(labelText) { sendCommand(command) })
         }
@@ -315,7 +417,7 @@ class MainActivity : Activity() {
             addView(chatBox)
         }
         pane.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        addBubble("Bolo bhai, kya karna hai laptop par?", false)
+        addBubble("Ready. Tell me what to do on the laptop.", false)
 
         voiceStatus = label("", 12f, muted).apply { visibility = View.GONE }
         pane.addView(voiceStatus)
@@ -324,14 +426,14 @@ class MainActivity : Activity() {
         micButton = Button(this).apply {
             text = "🎤"; textSize = 20f; isAllCaps = false
             background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL; setColor(gold)
+                shape = GradientDrawable.OVAL; setColor(accent)
             }
             setTextColor(Color.BLACK)
             layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
             setOnClickListener { toggleListening() }
         }
         bottom.addView(micButton)
-        commandInput = input("Gabbar ko bolo...", "", InputType.TYPE_CLASS_TEXT).apply {
+        commandInput = input("Ask Gabbar...", "", InputType.TYPE_CLASS_TEXT).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f).apply {
                 marginStart = dp(8); marginEnd = dp(8)
             }
@@ -341,8 +443,8 @@ class MainActivity : Activity() {
             }
         }
         bottom.addView(commandInput)
-        bottom.addView(goldButton("Bhejo").apply {
-            layoutParams = LinearLayout.LayoutParams(dp(84), dp(56))
+        bottom.addView(accentButton("Send").apply {
+            layoutParams = LinearLayout.LayoutParams(dp(80), dp(56))
             setOnClickListener { submitTypedCommand() }
         })
         pane.addView(bottom)
@@ -371,7 +473,7 @@ class MainActivity : Activity() {
         val bubble = label(text, 15f, if (mine) Color.BLACK else textColor).apply {
             background = GradientDrawable().apply {
                 cornerRadius = dp(16).toFloat()
-                setColor(if (mine) gold else surface2)
+                setColor(if (mine) accent else surface2)
                 if (!mine) setStroke(dp(1), stroke)
             }
             setPadding(dp(14), dp(10), dp(14), dp(10))
@@ -382,12 +484,8 @@ class MainActivity : Activity() {
             }
         }
         chatBox?.addView(bubble)
-        scrollChatToBottom()
-        return bubble
-    }
-
-    private fun scrollChatToBottom() {
         handler.post { chatScroll?.fullScroll(View.FOCUS_DOWN) }
+        return bubble
     }
 
     private fun addConfirmBubble(reply: String, pendingId: String) {
@@ -397,45 +495,41 @@ class MainActivity : Activity() {
                 topMargin = dp(2); bottomMargin = dp(6)
             }
         }
-        rowView.addView(goldButton("✅ Haan, karo").apply {
+        rowView.addView(accentButton("Yes, do it").apply {
             layoutParams = LinearLayout.LayoutParams(-2, dp(44)).apply { marginEnd = dp(8) }
             setOnClickListener {
                 rowView.visibility = View.GONE
                 confirmPending(pendingId)
             }
         })
-        rowView.addView(ghostButton("Rehne do").apply {
+        rowView.addView(ghostButton("Cancel").apply {
             layoutParams = LinearLayout.LayoutParams(-2, dp(44))
             setOnClickListener { rowView.visibility = View.GONE }
         })
         chatBox?.addView(rowView)
-        scrollChatToBottom()
+        handler.post { chatScroll?.fullScroll(View.FOCUS_DOWN) }
     }
 
-    // ============================================================ Live Control
+    // ============================================================ Control tab
     private fun buildControlPane(): View {
         val pane = column(Color.TRANSPARENT).apply { setPadding(dp(10), 0, dp(10), dp(8)) }
-
         controlStatus = label("", 12f, muted).apply { maxLines = 1 }
         pane.addView(controlStatus)
         pane.addView(spacer(4))
 
-        // Live screen: tap = click, long-press = right click
         screenView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setBackgroundColor(Color.BLACK)
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat(); setColor(Color.BLACK); setStroke(dp(1), stroke)
             }
-            contentDescription = "Laptop ki live screen"
+            contentDescription = "Laptop screen"
         }
         attachScreenTouch(screenView!!)
         pane.addView(screenView, LinearLayout.LayoutParams(-1, 0, 3.2f))
         pane.addView(spacer(6))
 
-        // Touchpad: drag = mouse, tap = click, do ungli = scroll
         val pad = TextView(this).apply {
-            text = "🖱 Touchpad — ungli ghumao, tap = click, do ungli = scroll"
+            text = "Touchpad"
             textSize = 13f; setTextColor(muted); gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat(); setColor(surface); setStroke(dp(1), stroke)
@@ -448,25 +542,26 @@ class MainActivity : Activity() {
         val clickRow = row()
         clickRow.addView(controlButton("Left click") { apiAction("click", "left") }, weightParams())
         clickRow.addView(controlButton("Right click") { apiAction("click", "right") }, weightParams())
-        clickRow.addView(controlButton("⬆ Scroll") { apiAction("scroll", "", JSONObject().put("amount", 480)) }, weightParams())
-        clickRow.addView(controlButton("⬇ Scroll") { apiAction("scroll", "", JSONObject().put("amount", -480)) }, weightParams(last = true))
+        clickRow.addView(controlButton("Scroll ↑") {
+            apiAction("scroll", "", JSONObject().put("amount", 480))
+        }, weightParams())
+        clickRow.addView(controlButton("Scroll ↓") {
+            apiAction("scroll", "", JSONObject().put("amount", -480))
+        }, weightParams(last = true))
         pane.addView(clickRow)
         pane.addView(spacer(6))
 
-        // Keyboard bar: type + bhejo
         val typeRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        val typeInput = input("Laptop par likho...", "", InputType.TYPE_CLASS_TEXT).apply {
+        val typeInput = input("Type on laptop...", "", InputType.TYPE_CLASS_TEXT).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) }
             imeOptions = EditorInfo.IME_ACTION_SEND
             setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEND) {
-                    sendTyped(this); true
-                } else false
+                if (actionId == EditorInfo.IME_ACTION_SEND) { sendTyped(this); true } else false
             }
         }
         typeRow.addView(typeInput)
-        typeRow.addView(goldButton("Likho").apply {
-            layoutParams = LinearLayout.LayoutParams(dp(84), dp(48))
+        typeRow.addView(accentButton("Type").apply {
+            layoutParams = LinearLayout.LayoutParams(dp(80), dp(48))
             setOnClickListener { sendTyped(typeInput) }
         })
         pane.addView(typeRow)
@@ -535,7 +630,6 @@ class MainActivity : Activity() {
         }
     }
 
-    /** FIT_CENTER letterbox hata kar asli image par percent nikalo. */
     private fun imagePct(view: ImageView, x: Float, y: Float): Pair<Double, Double>? {
         val d = view.drawable ?: return null
         val iw = d.intrinsicWidth.toFloat()
@@ -562,6 +656,7 @@ class MainActivity : Activity() {
         var lastSent = 0L
         var scrollAcc = 0f
         pad.setOnTouchListener { v, event ->
+            val speed = prefs.getFloat(KEY_PAD_SPEED, 1.8f)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     lastX = event.x; lastY = event.y
@@ -583,7 +678,7 @@ class MainActivity : Activity() {
                         val dx = event.x - lastX
                         val dy = event.y - lastY
                         moved += abs(dx) + abs(dy)
-                        accX += dx * 1.8f; accY += dy * 1.8f
+                        accX += dx * speed; accY += dy * speed
                         lastX = event.x; lastY = event.y
                         val now = System.currentTimeMillis()
                         if (now - lastSent >= 60 && (abs(accX) >= 2 || abs(accY) >= 2)) {
@@ -616,26 +711,30 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun screenIntervalMs(): Long =
+        prefs.getInt(KEY_SCREEN_MS, 2000).toLong().coerceIn(800L, 5000L)
+
     private val screenRunnable = object : Runnable {
         override fun run() {
-            if (!mainVisible || !controlVisible || !resumed) return
+            if (!mainVisible || currentTab != 1 || !resumed) return
             fetchScreen()
-            handler.postDelayed(this, 1500)
+            handler.postDelayed(this, screenIntervalMs())
         }
     }
 
     private fun scheduleScreen() {
         handler.removeCallbacks(screenRunnable)
-        handler.postDelayed(screenRunnable, 1500)
+        handler.postDelayed(screenRunnable, screenIntervalMs())
     }
 
     private fun fetchScreen() {
         if (screenInFlight || baseUrl.isBlank()) return
         screenInFlight = true
+        val quality = prefs.getInt(KEY_SCREEN_Q, 60).coerceIn(20, 95)
         thread {
             var bmp: android.graphics.Bitmap? = null
             try {
-                val conn = URL("$baseUrl/api/screen").openConnection() as HttpURLConnection
+                val conn = URL("$baseUrl/api/screen?q=$quality").openConnection() as HttpURLConnection
                 conn.connectTimeout = 4000; conn.readTimeout = 6000
                 conn.setRequestProperty("X-Gabbar-Token", token)
                 if (conn.responseCode == 200) {
@@ -652,6 +751,508 @@ class MainActivity : Activity() {
         }
     }
 
+    // ============================================================ Apps tab
+    private fun buildAppsPane(): View {
+        val pane = column(Color.TRANSPARENT).apply { setPadding(dp(12), 0, dp(12), dp(8)) }
+        val searchRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        val search = input("Search apps", "", InputType.TYPE_CLASS_TEXT).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) }
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    renderApps(s?.toString().orEmpty())
+                }
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            })
+        }
+        searchRow.addView(search)
+        searchRow.addView(accentButton("Refresh").apply {
+            layoutParams = LinearLayout.LayoutParams(dp(96), dp(48))
+            setOnClickListener { loadApps() }
+        })
+        pane.addView(searchRow)
+        appsStatus = label("", 13f, muted).apply { setPadding(0, dp(8), 0, dp(4)) }
+        pane.addView(appsStatus)
+        appsGrid = GridLayout(this).apply { columnCount = 3 }
+        pane.addView(ScrollView(this).apply { addView(appsGrid) },
+            LinearLayout.LayoutParams(-1, 0, 1f))
+        return pane
+    }
+
+    private fun loadApps() {
+        appsStatus?.text = "Loading..."
+        apiCall("/api/apps", null, timeoutMs = 20000) { json, error ->
+            val names = extractStrings(json, listOf("apps", "items", "data"))
+            if (names.isEmpty()) {
+                appsStatus?.text = error ?: "No apps returned. Update the laptop agent."
+            } else {
+                appNames = names
+                appsStatus?.text = "${names.size} apps"
+                renderApps("")
+            }
+        }
+    }
+
+    private fun renderApps(filter: String) {
+        val grid = appsGrid ?: return
+        grid.removeAllViews()
+        appNames.filter { it.contains(filter, ignoreCase = true) }.take(90).forEach { name ->
+            val btn = Button(this).apply {
+                text = name; textSize = 13f; isAllCaps = false
+                setTextColor(textColor)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat(); setColor(surface2); setStroke(dp(1), stroke)
+                }
+                setOnClickListener {
+                    Toast.makeText(this@MainActivity, "Opening $name", Toast.LENGTH_SHORT).show()
+                    sendCommand("open $name", echo = false)
+                }
+            }
+            grid.addView(btn, GridLayout.LayoutParams().apply {
+                width = 0
+                height = dp(64)
+                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                setMargins(dp(4), dp(4), dp(4), dp(4))
+            })
+        }
+    }
+
+    // ============================================================ More tab
+    private fun buildMorePane(): View {
+        val scroll = ScrollView(this)
+        val col = column(Color.TRANSPARENT).apply { setPadding(dp(14), dp(4), dp(14), dp(16)) }
+        scroll.addView(col)
+
+        col.addView(bigSection("Setup"))
+        buildConnectionForm(col) { pollStatus() }
+        col.addView(spacer(10))
+        col.addView(label(
+            "Connection: " + connectionTypeShort() + "  ·  " +
+                (prefs.getString(KEY_ADDRESS, "") ?: ""),
+            13f, muted
+        ))
+        col.addView(spacer(20))
+
+        col.addView(bigSection("Settings"))
+        col.addView(toggleRow("Keep screen awake", KEY_KEEP_AWAKE, false) { applyKeepAwake() })
+        col.addView(toggleRow("Always listen (voice)", KEY_ALWAYS_LISTEN, false) { on ->
+            if (on) startListening() else stopListening()
+        })
+        col.addView(toggleRow("Floating shortcut bubble", KEY_BUBBLE, false) { on ->
+            if (on) startBubble() else stopService(Intent(this, BubbleService::class.java))
+        })
+        col.addView(spacer(8))
+        col.addView(cycleRow("Screen refresh", listOf("Fast" to 1200, "Balanced" to 2000, "Saver" to 3000),
+            KEY_SCREEN_MS, 2000))
+        col.addView(cycleRow("Screen quality", listOf("Low" to 40, "Medium" to 60, "High" to 85),
+            KEY_SCREEN_Q, 60))
+        col.addView(spacer(8))
+        col.addView(sectionLabel("Touchpad speed"))
+        val speedRow = row()
+        listOf("Slow" to 1.2f, "Normal" to 1.8f, "Fast" to 2.6f).forEachIndexed { i, (name, v) ->
+            speedRow.addView(controlButton(name) {
+                prefs.edit().putFloat(KEY_PAD_SPEED, v).apply()
+                Toast.makeText(this, "Touchpad: $name", Toast.LENGTH_SHORT).show()
+            }, weightParams(last = i == 2))
+        }
+        col.addView(speedRow)
+        col.addView(spacer(12))
+        col.addView(sectionLabel("Accent color"))
+        val accentRow = row()
+        listOf(
+            "Gold" to "#F5C518", "Cyan" to "#22D3EE",
+            "Violet" to "#A78BFA", "Green" to "#34D399"
+        ).forEachIndexed { i, (name, hex) ->
+            accentRow.addView(controlButton(name) {
+                accent = Color.parseColor(hex)
+                prefs.edit().putInt(KEY_ACCENT, accent).apply()
+                showMain(); showTab(3)
+            }, weightParams(last = i == 3))
+        }
+        col.addView(accentRow)
+        col.addView(spacer(12))
+        col.addView(ghostButton("Always-on display").apply {
+            setOnClickListener { showAlwaysOn() }
+        })
+        col.addView(spacer(20))
+
+        col.addView(bigSection("System"))
+        systemCard = label("Loading...", 14f, textColor).apply {
+            background = cardDrawable()
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        col.addView(systemCard)
+        col.addView(spacer(8))
+        col.addView(ghostButton("Refresh system").apply {
+            setOnClickListener { loadSystem() }
+        })
+        col.addView(spacer(20))
+
+        col.addView(bigSection("Clipboard"))
+        val clipRow = row()
+        clipRow.addView(controlButton("Send to laptop") { sendClipboard() }, weightParams())
+        clipRow.addView(controlButton("Get from laptop") { getClipboard() }, weightParams(last = true))
+        col.addView(clipRow)
+        col.addView(spacer(20))
+
+        col.addView(bigSection("Routines"))
+        routinesBox = column(Color.TRANSPARENT)
+        col.addView(routinesBox)
+        col.addView(spacer(8))
+        val routineName = input("Routine name", "", InputType.TYPE_CLASS_TEXT)
+        col.addView(routineName)
+        col.addView(spacer(8))
+        val routineCmds = input(
+            "Commands, one per line", "",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        ).apply { minLines = 3; gravity = Gravity.TOP }
+        col.addView(routineCmds)
+        col.addView(spacer(8))
+        col.addView(accentButton("Save routine").apply {
+            setOnClickListener {
+                val name = routineName.text.toString().trim()
+                val cmds = routineCmds.text.toString().trim()
+                if (name.isEmpty() || cmds.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "Name and commands needed", Toast.LENGTH_SHORT).show()
+                } else {
+                    saveLocalRoutine(name, cmds)
+                    routineName.setText(""); routineCmds.setText("")
+                    loadRoutines()
+                }
+            }
+        })
+        col.addView(spacer(20))
+
+        col.addView(bigSection("History & Favorites"))
+        historyBox = column(Color.TRANSPARENT)
+        col.addView(historyBox)
+        col.addView(spacer(20))
+
+        col.addView(ghostButton("Disconnect").apply {
+            setOnClickListener {
+                prefs.edit().remove(KEY_URL).remove(KEY_TOKEN).apply()
+                baseUrl = ""; token = ""; online = null
+                showSetup()
+            }
+        })
+        return scroll
+    }
+
+    private fun bigSection(text: String): TextView =
+        label(text, 19f, textColor, bold = true).apply { setPadding(0, dp(6), 0, dp(10)) }
+
+    private fun sectionLabel(text: String): TextView =
+        label(text, 13f, accent, bold = true).apply { setPadding(0, 0, 0, dp(6)) }
+
+    private fun toggleRow(
+        title: String, key: String, default: Boolean, onChange: (Boolean) -> Unit
+    ): View {
+        val rowView = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardDrawable()
+            setPadding(dp(14), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
+        }
+        rowView.addView(label(title, 15f, textColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        val btn = Button(this).apply {
+            isAllCaps = false; textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(dp(76), dp(42))
+        }
+        fun render() {
+            val on = prefs.getBoolean(key, default)
+            btn.text = if (on) "ON" else "OFF"
+            btn.background = GradientDrawable().apply {
+                cornerRadius = dp(21).toFloat()
+                setColor(if (on) accent else surface2)
+                setStroke(dp(1), if (on) accent else stroke)
+            }
+            btn.setTextColor(if (on) Color.BLACK else muted)
+        }
+        render()
+        btn.setOnClickListener {
+            val now = !prefs.getBoolean(key, default)
+            prefs.edit().putBoolean(key, now).apply()
+            render()
+            onChange(now)
+        }
+        rowView.addView(btn)
+        return rowView
+    }
+
+    private fun cycleRow(
+        title: String, options: List<Pair<String, Int>>, key: String, default: Int
+    ): View {
+        val wrap = column(Color.TRANSPARENT)
+        wrap.addView(sectionLabel(title))
+        val rowView = row()
+        options.forEachIndexed { i, (name, value) ->
+            rowView.addView(controlButton(name) {
+                prefs.edit().putInt(key, value).apply()
+                Toast.makeText(this, "$title: $name", Toast.LENGTH_SHORT).show()
+                if (currentTab == 1) scheduleScreen()
+            }, weightParams(last = i == options.size - 1))
+        }
+        wrap.addView(rowView)
+        wrap.addView(spacer(10))
+        return wrap
+    }
+
+    private fun startBubble() {
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Allow display over other apps, then turn it on again",
+                Toast.LENGTH_LONG).show()
+            try {
+                startActivity(Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                ))
+            } catch (_: Exception) {
+            }
+            prefs.edit().putBoolean(KEY_BUBBLE, false).apply()
+            return
+        }
+        startService(Intent(this, BubbleService::class.java))
+        Toast.makeText(this, "Bubble on. Tap it anytime.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun applyKeepAwake() {
+        if (prefs.getBoolean(KEY_KEEP_AWAKE, false)) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    // ============================================================ always-on display
+    private val clockRunnable = object : Runnable {
+        override fun run() {
+            alwaysOnClock?.text =
+                SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+            alwaysOnStatus?.text =
+                (if (online == true) "● Online" else "○ Offline") + "  ·  " + statusLine
+            handler.postDelayed(this, 10000)
+        }
+    }
+
+    private fun showAlwaysOn() {
+        val root = column(Color.BLACK).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+        }
+        alwaysOnClock = label("--:--", 72f, textColor, bold = true, center = true)
+        alwaysOnStatus = label("", 14f, muted, center = true)
+        root.addView(ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            layoutParams = LinearLayout.LayoutParams(dp(64), dp(64)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            alpha = 0.85f
+        })
+        root.addView(alwaysOnClock)
+        root.addView(alwaysOnStatus)
+        root.setOnClickListener {
+            window.attributes = window.attributes.apply { screenBrightness = -1f }
+            handler.removeCallbacks(clockRunnable)
+            if (mainVisible) showMain() else showSetup()
+        }
+        alwaysOnView = root
+        setContentView(root)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.attributes = window.attributes.apply { screenBrightness = 0.08f }
+        handler.removeCallbacks(clockRunnable)
+        clockRunnable.run()
+    }
+
+    // ============================================================ More features
+    private fun loadSystem() {
+        apiCall("/api/system", null, timeoutMs = 15000) { json, error ->
+            if (json == null) {
+                systemCard?.text = error ?: "System info unavailable. Update the laptop agent."
+                return@apiCall
+            }
+            val lines = mutableListOf<String>()
+            fun add(labelText: String, vararg keys: String) {
+                for (k in keys) {
+                    val v = json.opt(k)
+                    if (v != null && v.toString().isNotBlank() && v !is JSONObject && v !is JSONArray) {
+                        lines.add("$labelText: $v")
+                        return
+                    }
+                }
+            }
+            add("CPU", "cpu", "cpu_percent", "cpu_usage")
+            add("RAM", "ram", "ram_percent", "memory", "memory_percent")
+            add("Disk", "disk", "disk_percent", "disk_free")
+            add("Battery", "battery")
+            add("Uptime", "uptime")
+            add("Window", "window", "active_window", "screen_window")
+            systemCard?.text = if (lines.isEmpty()) statusLine.ifBlank { "No data yet." }
+            else lines.joinToString("\n")
+        }
+    }
+
+    private fun sendClipboard() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if (text.isEmpty()) {
+            Toast.makeText(this, "Phone clipboard is empty", Toast.LENGTH_SHORT).show()
+            return
+        }
+        apiCall("/api/clipboard", JSONObject().put("text", text), timeoutMs = 15000) { json, error ->
+            Toast.makeText(
+                this,
+                if (json != null) "Sent to laptop" else (error ?: "Failed"),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun getClipboard() {
+        apiCall("/api/clipboard", null, timeoutMs = 15000) { json, error ->
+            val text = json?.optString("text").orEmpty()
+            if (text.isNotEmpty()) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Gabbar", text))
+                Toast.makeText(this, "Copied from laptop", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, error ?: "Laptop clipboard is empty", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun localRoutines(): MutableList<Pair<String, String>> {
+        val raw = prefs.getString(KEY_ROUTINES, "[]") ?: "[]"
+        val out = mutableListOf<Pair<String, String>>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(o.optString("name") to o.optString("commands"))
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    private fun saveLocalRoutine(name: String, commands: String) {
+        val list = localRoutines()
+        list.removeAll { it.first == name }
+        list.add(name to commands)
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("name", it.first).put("commands", it.second)) }
+        prefs.edit().putString(KEY_ROUTINES, arr.toString()).apply()
+    }
+
+    private fun loadRoutines() {
+        val box = routinesBox ?: return
+        box.removeAllViews()
+        localRoutines().forEach { (name, commands) ->
+            box.addView(listRow("▶  $name") { runRoutine(commands) })
+        }
+        apiCall("/api/routines", null, timeoutMs = 15000) { json, _ ->
+            val names = extractStrings(json, listOf("routines", "items", "data"))
+            names.forEach { name ->
+                box.addView(listRow("▶  $name") {
+                    apiCall("/api/routines", JSONObject().put("name", name),
+                        timeoutMs = 60000) { j, e ->
+                        Toast.makeText(this, e ?: j?.optString("reply", "Done") ?: "Done",
+                            Toast.LENGTH_SHORT).show()
+                    }
+                })
+            }
+            if (box.childCount == 0) {
+                box.addView(label("No routines yet.", 13f, muted))
+            }
+        }
+    }
+
+    private fun runRoutine(commands: String) {
+        val lines = commands.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return
+        Toast.makeText(this, "Running routine...", Toast.LENGTH_SHORT).show()
+        fun step(index: Int) {
+            if (index >= lines.size) {
+                Toast.makeText(this, "Routine done", Toast.LENGTH_SHORT).show()
+                return
+            }
+            apiCall("/api/command", JSONObject().put("text", lines[index]),
+                timeoutMs = 90000) { _, _ -> step(index + 1) }
+        }
+        step(0)
+    }
+
+    private fun listRow(text: String, onClick: () -> Unit): View {
+        val rowView = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardDrawable()
+            setPadding(dp(14), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
+        }
+        rowView.addView(label(text, 14f, textColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            maxLines = 2
+        })
+        rowView.setOnClickListener { onClick() }
+        return rowView
+    }
+
+    private fun favorites(): MutableSet<String> =
+        (prefs.getStringSet(KEY_FAVORITES, emptySet()) ?: emptySet()).toMutableSet()
+
+    private fun loadHistory() {
+        val box = historyBox ?: return
+        box.removeAllViews()
+        val favs = favorites()
+        favs.sorted().forEach { cmd ->
+            box.addView(historyRow("★ $cmd", cmd, true))
+        }
+        val local = (prefs.getString(KEY_HISTORY, "") ?: "")
+            .lines().filter { it.isNotBlank() }
+        local.take(10).forEach { cmd ->
+            if (cmd !in favs) box.addView(historyRow(cmd, cmd, false))
+        }
+        apiCall("/api/history", null, timeoutMs = 15000) { json, _ ->
+            val items = extractStrings(json, listOf("history", "items", "data", "commands"))
+            items.take(10).forEach { cmd ->
+                if (cmd !in favs && cmd !in local) box.addView(historyRow(cmd, cmd, false))
+            }
+            if (box.childCount == 0) box.addView(label("No history yet.", 13f, muted))
+        }
+    }
+
+    private fun historyRow(display: String, command: String, isFav: Boolean): View {
+        val rowView = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardDrawable()
+            setPadding(dp(14), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
+        }
+        rowView.addView(label(display, 14f, textColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            maxLines = 2
+        })
+        rowView.addView(smallButton(if (isFav) "★" else "☆") {
+            val favs = favorites()
+            if (isFav) favs.remove(command) else favs.add(command)
+            prefs.edit().putStringSet(KEY_FAVORITES, favs).apply()
+            loadHistory()
+        })
+        rowView.setOnClickListener {
+            showTab(0)
+            sendCommand(command)
+        }
+        return rowView
+    }
+
+    private fun rememberCommand(text: String) {
+        val old = (prefs.getString(KEY_HISTORY, "") ?: "")
+            .lines().filter { it.isNotBlank() && it != text }
+        val updated = (listOf(text) + old).take(30).joinToString("\n")
+        prefs.edit().putString(KEY_HISTORY, updated).apply()
+    }
+
     // ============================================================ API
     private fun apiCall(
         path: String,
@@ -659,6 +1260,10 @@ class MainActivity : Activity() {
         timeoutMs: Int = 90000,
         done: (JSONObject?, String?) -> Unit
     ) {
+        if (baseUrl.isBlank()) {
+            done(null, "Not connected. Open More > Setup.")
+            return
+        }
         thread {
             var json: JSONObject? = null
             var error: String? = null
@@ -672,15 +1277,46 @@ class MainActivity : Activity() {
                     conn.setRequestProperty("Content-Type", "application/json")
                     conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                 }
-                val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
-                val text = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText()
-                json = JSONObject(text)
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val text = if (stream != null)
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText() else ""
+                json = when {
+                    text.isBlank() -> JSONObject().put("ok", code in 200..299)
+                    text.trimStart().startsWith("[") -> JSONObject().put("items", JSONArray(text))
+                    else -> JSONObject(text)
+                }
+                if (code == 401) error = "Pairing code rejected. Check More > Setup."
                 conn.disconnect()
-            } catch (e: Exception) {
-                error = "Laptop se connect nahi ho raha. Laptop ON hai? Tailscale/Wi-Fi check karo."
+            } catch (_: Exception) {
+                error = "Cannot reach the laptop. Check it is on and connected."
             }
             runOnUiThread { done(json, error) }
         }
+    }
+
+    private fun extractStrings(json: JSONObject?, keys: List<String>): List<String> {
+        if (json == null) return emptyList()
+        for (key in keys) {
+            val arr = json.optJSONArray(key) ?: continue
+            val out = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val item = arr.opt(i)
+                when (item) {
+                    is String -> if (item.isNotBlank()) out.add(item)
+                    is JSONObject -> {
+                        val name = item.optString("name")
+                            .ifBlank { item.optString("label") }
+                            .ifBlank { item.optString("title") }
+                            .ifBlank { item.optString("command") }
+                            .ifBlank { item.optString("text") }
+                        if (name.isNotBlank()) out.add(name)
+                    }
+                }
+            }
+            if (out.isNotEmpty()) return out
+        }
+        return emptyList()
     }
 
     private fun apiAction(action: String, value: String, extra: JSONObject? = null) {
@@ -689,78 +1325,107 @@ class MainActivity : Activity() {
         apiCall("/api/action", body, timeoutMs = 20000) { _, _ -> }
     }
 
-    private fun sendCommand(text: String) {
-        addBubble(text, true)
-        val waiting = addBubble("Gabbar kar raha hai...", false)
+    private fun sendCommand(text: String, echo: Boolean = true) {
+        if (echo) {
+            addBubble(text, true)
+            rememberCommand(text)
+        }
+        val waiting = if (echo) addBubble("Working...", false) else null
         apiCall("/api/command", JSONObject().put("text", text)) { json, error ->
-            waiting.visibility = View.GONE
+            waiting?.visibility = View.GONE
             when {
-                error != null -> addBubble(error, false)
-                json == null -> addBubble("Kuch gadbad ho gayi, dobara bolo.", false)
+                error != null -> if (echo) addBubble(error, false)
+                    else Toast.makeText(this, error, Toast.LENGTH_SHORT).show()
+                json == null -> if (echo) addBubble("Something went wrong. Try again.", false)
                 json.optBoolean("needs_confirmation") ->
                     addConfirmBubble(
-                        json.optString("reply", "Pakka karun?"),
+                        json.optString("reply", "Are you sure?"),
                         json.optString("pending_id")
                     )
-                else -> addBubble(json.optString("reply", "Ho gaya."), false)
+                echo -> addBubble(json.optString("reply", "Done."), false)
             }
-            pollStatus()
         }
     }
 
     private fun confirmPending(pendingId: String) {
-        val waiting = addBubble("Kar raha hoon...", false)
+        val waiting = addBubble("Working...", false)
         apiCall("/api/confirm", JSONObject().put("pending_id", pendingId)) { json, error ->
             waiting.visibility = View.GONE
-            addBubble(error ?: json?.optString("reply", "Ho gaya.") ?: "Ho gaya.", false)
+            addBubble(error ?: json?.optString("reply", "Done.") ?: "Done.", false)
         }
     }
 
+    // ---- connection polling: slow, backoff, Offline only after 2 misses
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (!mainVisible || !resumed) return
             pollStatus()
-            handler.postDelayed(this, 5000)
+            handler.postDelayed(this, pollDelayMs)
         }
     }
 
     private fun schedulePoll() {
         handler.removeCallbacks(pollRunnable)
-        handler.postDelayed(pollRunnable, 5000)
+        handler.postDelayed(pollRunnable, pollDelayMs)
     }
 
     private fun pollStatus() {
         if (pollInFlight || baseUrl.isBlank()) return
         pollInFlight = true
-        apiCall("/api/status", null, timeoutMs = 6000) { json, _ ->
+        apiCall("/api/status", null, timeoutMs = 8000) { json, _ ->
             pollInFlight = false
             if (json != null && json.optBoolean("ok", true)) {
+                failCount = 0
+                pollDelayMs = 12000L
                 setOnline(true)
                 updateStatus(json)
-            } else setOnline(false)
+            } else {
+                failCount++
+                pollDelayMs = minOf(30000L, 12000L + failCount * 6000L)
+                if (failCount >= 2) setOnline(false)
+                // one missed check: keep showing last known state, no flicker
+            }
         }
     }
 
     private fun setOnline(nowOnline: Boolean) {
         val was = online
-        online = nowOnline
-        val type = connectionTypeShort()
-        headerStatus?.text = if (nowOnline) "🟢 Online — $type" else "🔴 Offline — dobara connect kar raha hoon"
-        headerStatus?.setTextColor(if (nowOnline) green else red)
-        if (was == false && nowOnline) {
-            Toast.makeText(this, "Laptop connect ho gaya", Toast.LENGTH_SHORT).show()
-            if (controlVisible) fetchScreen()
+        if (was == nowOnline) {
+            renderHeaderStatus()
+            return
         }
+        online = nowOnline
+        renderHeaderStatus()
+        if (was == false && nowOnline) {
+            Toast.makeText(this, "Laptop connected", Toast.LENGTH_SHORT).show()
+            if (currentTab == 1) fetchScreen()
+        }
+    }
+
+    private fun renderHeaderStatus() {
+        val type = connectionTypeShort()
+        headerStatus?.text = when (online) {
+            true -> "● Online · $type"
+            false -> "○ Offline"
+            null -> "Connecting..."
+        }
+        headerStatus?.setTextColor(
+            when (online) {
+                true -> green
+                false -> red
+                null -> muted
+            }
+        )
     }
 
     private fun updateStatus(json: JSONObject) {
         laptopName = json.optString("computer", "Laptop")
         val battery = json.optString("battery", "")
-        val ai = if (json.optBoolean("ai_connected")) "AI ✅" else "AI band"
-        val reader = if (json.optBoolean("screen_reader")) "Screen 👀" else "Screen band"
+        val ai = if (json.optBoolean("ai_connected")) "AI ✓" else "AI off"
+        val reader = if (json.optBoolean("screen_reader")) "Screen ✓" else "Screen off"
         statusLine = listOf(
-            "💻 $laptopName",
-            if (battery.isNotBlank()) "🔋 $battery" else "",
+            laptopName,
+            if (battery.isNotBlank()) battery else "",
             ai, reader
         ).filter { it.isNotBlank() }.joinToString("  ·  ")
         agentStatus?.text = statusLine
@@ -774,7 +1439,7 @@ class MainActivity : Activity() {
             ""
         }
         return when {
-            baseUrl.startsWith("https://") -> "HTTPS link"
+            baseUrl.startsWith("https://") -> "HTTPS"
             isTailscaleHost(host) -> "Tailscale"
             else -> "Wi-Fi"
         }
@@ -783,14 +1448,14 @@ class MainActivity : Activity() {
     private fun testConnection(url: String, code: String, done: (Boolean, String) -> Unit) {
         thread {
             var ok = false
-            var msg = "Connect nahi hua. Address aur pairing code check karo, laptop par Gabbar chalu hai?"
+            var msg = "Could not connect. Check the address, code and laptop."
             try {
                 val conn = URL("$url/api/status").openConnection() as HttpURLConnection
                 conn.connectTimeout = 6000; conn.readTimeout = 6000
                 conn.setRequestProperty("X-Gabbar-Token", code)
                 when (conn.responseCode) {
                     200 -> ok = true
-                    401 -> msg = "Pairing code galat hai. Laptop page wala code daalo."
+                    401 -> msg = "Pairing code is wrong."
                 }
                 conn.disconnect()
             } catch (_: Exception) {
@@ -810,7 +1475,7 @@ class MainActivity : Activity() {
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            Toast.makeText(this, "Is phone me voice recognition nahi hai", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Voice recognition is not available", Toast.LENGTH_SHORT).show()
             return
         }
         listening = true
@@ -828,7 +1493,7 @@ class MainActivity : Activity() {
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()?.trim().orEmpty()
                 if (text.isNotEmpty()) {
-                    voiceStatus?.text = "Suna: $text"
+                    voiceStatus?.text = text
                     sendCommand(text)
                 }
                 restartListeningSoon()
@@ -837,7 +1502,8 @@ class MainActivity : Activity() {
             override fun onError(error: Int) {
                 if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                     stopListening()
-                    Toast.makeText(this@MainActivity, "Mic ki permission do", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "Microphone permission needed",
+                        Toast.LENGTH_SHORT).show()
                 } else restartListeningSoon()
             }
 
@@ -853,7 +1519,7 @@ class MainActivity : Activity() {
 
             override fun onReadyForSpeech(params: Bundle?) {
                 voiceStatus?.visibility = View.VISIBLE
-                voiceStatus?.text = "🎤 Sun raha hoon... bolo"
+                voiceStatus?.text = "🎤 Listening..."
             }
 
             override fun onBeginningOfSpeech() {}
@@ -876,6 +1542,11 @@ class MainActivity : Activity() {
 
     private fun restartListeningSoon() {
         if (!listening) return
+        if (!prefs.getBoolean(KEY_ALWAYS_LISTEN, false)) {
+            // single-shot unless always-listen is on
+            handler.postDelayed({ if (listening) stopListening() }, 400)
+            return
+        }
         handler.postDelayed({ if (listening) listenOnce() }, 700)
     }
 
@@ -895,7 +1566,7 @@ class MainActivity : Activity() {
         micButton?.text = if (listening) "⏹" else "🎤"
         micButton?.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(if (listening) red else gold)
+            setColor(if (listening) red else accent)
         }
     }
 
@@ -921,7 +1592,6 @@ class MainActivity : Activity() {
             }
             return if (isPrivateHost(host)) text else null
         }
-        // Bina scheme: IP hai to http + port, hostname hai to https
         val hostPart = text.substringBefore('/').substringBefore(':')
         val isIp = hostPart.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))
         return when {
@@ -993,12 +1663,12 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-1, -2)
         }
 
-    private fun goldButton(text: String): Button = Button(this).apply {
+    private fun accentButton(text: String): Button = Button(this).apply {
         this.text = text; textSize = 15f; isAllCaps = false
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         setTextColor(Color.BLACK)
         background = GradientDrawable().apply {
-            cornerRadius = dp(12).toFloat(); setColor(gold)
+            cornerRadius = dp(12).toFloat(); setColor(accent)
         }
         layoutParams = LinearLayout.LayoutParams(-1, dp(52))
     }
@@ -1024,12 +1694,31 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (mainVisible && controlVisible) showPane(true) else super.onBackPressed()
+        if (alwaysOnView != null && alwaysOnView?.parent != null &&
+            window.attributes.screenBrightness in 0f..0.2f
+        ) {
+            window.attributes = window.attributes.apply { screenBrightness = -1f }
+            handler.removeCallbacks(clockRunnable)
+            if (mainVisible) showMain() else showSetup()
+        } else if (mainVisible && currentTab != 0) {
+            showTab(0)
+        } else super.onBackPressed()
     }
 
     companion object {
         private const val KEY_ADDRESS = "address"
         private const val KEY_URL = "url"
         private const val KEY_TOKEN = "token"
+        private const val KEY_MODEL = "model"
+        private const val KEY_ACCENT = "accent"
+        private const val KEY_KEEP_AWAKE = "keep_awake"
+        private const val KEY_ALWAYS_LISTEN = "always_listen"
+        private const val KEY_BUBBLE = "bubble"
+        private const val KEY_SCREEN_MS = "screen_ms"
+        private const val KEY_SCREEN_Q = "screen_q"
+        private const val KEY_PAD_SPEED = "pad_speed"
+        private const val KEY_ROUTINES = "routines"
+        private const val KEY_HISTORY = "history"
+        private const val KEY_FAVORITES = "favorites"
     }
 }
