@@ -1,0 +1,5 @@
+config.json
+gabbar_memory.json
+gabbar.log
+__pycache__/
+*.pyc
