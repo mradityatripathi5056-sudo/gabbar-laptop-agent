@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="voice"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="Voice"
+        android:shortcutLongLabel="Voice command">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="gabbar://voice"
+            android:targetPackage="com.gabbar.phone"
+            android:targetClass="com.gabbar.phone.MainActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="control"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="Live Control"
+        android:shortcutLongLabel="Live Control">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="gabbar://control"
+            android:targetPackage="com.gabbar.phone"
+            android:targetClass="com.gabbar.phone.MainActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="lock"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="Lock PC"
+        android:shortcutLongLabel="Lock PC">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="gabbar://lock"
+            android:targetPackage="com.gabbar.phone"
+            android:targetClass="com.gabbar.phone.MainActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>
