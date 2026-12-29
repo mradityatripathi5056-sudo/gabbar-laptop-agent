@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07070b">
+<title>Gabbar AI Agent — Control Panel</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='110' fill='%230a0a0c'/%3E%3Ccircle cx='200' cy='255' r='22' fill='%23f5c518'/%3E%3Ccircle cx='312' cy='255' r='22' fill='%23f5c518'/%3E%3Cpath d='M330 320 a95 95 0 1 1 -18 -62' fill='none' stroke='%23fff' stroke-width='36' stroke-linecap='round'/%3E%3Cpath d='M256 320 h82' stroke='%23fff' stroke-width='36' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#07070b; --bg2:#0d0d14; --card:rgba(22,22,32,.72); --card2:rgba(30,30,44,.85);
+  --line:rgba(245,197,24,.16); --line2:rgba(255,255,255,.08);
+  --text:#f4f1e8; --muted:#a7a3b8; --gold:#f5c518; --gold2:#ffdf6b;
+  --green:#2ecc71; --red:#e74c3c; --blue:#4da3ff; --radius:18px;
+  --shadow:0 18px 50px rgba(0,0,0,.55);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0}
+body{
+  font-family:"Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;
+  background:
+    radial-gradient(900px 500px at 85% -10%,rgba(245,197,24,.13),transparent 60%),
+    radial-gradient(700px 500px at -10% 30%,rgba(77,163,255,.10),transparent 60%),
+    linear-gradient(180deg,var(--bg),var(--bg2));
+  color:var(--text);min-height:100vh;
+}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;opacity:.35;
+  background-image:linear-gradient(rgba(255,255,255,.025) 1px,transparent 1px),
+                   linear-gradient(90deg,rgba(255,255,255,.025) 1px,transparent 1px);
+  background-size:44px 44px;
+  mask-image:radial-gradient(ellipse at 50% 0%,#000 30%,transparent 75%);}
+.wrap{max-width:1080px;margin:0 auto;padding:16px 14px 110px;position:relative}
+header{display:flex;align-items:center;gap:14px;padding:10px 2px 16px}
+.logo{width:58px;height:58px;flex:0 0 auto;filter:drop-shadow(0 0 14px rgba(245,197,24,.35))}
+h1{font-size:24px;margin:0;letter-spacing:.4px}
+h1 .gold{color:var(--gold)}
+.sub{color:var(--muted);font-size:13px;margin-top:2px}
+.dot{width:11px;height:11px;border-radius:50%;background:var(--red);box-shadow:0 0 10px currentColor;flex:0 0 auto}
+.dot.on{background:var(--green);color:var(--green)}
+.head-right{margin-left:auto;display:flex;align-items:center;gap:10px}
+.pill{display:inline-flex;align-items:center;gap:7px;background:var(--card);border:1px solid var(--line2);
+  border-radius:999px;padding:7px 13px;font-size:12.5px;color:var(--muted)}
+button{font-family:inherit;cursor:pointer}
+.btn{background:linear-gradient(180deg,var(--gold2),var(--gold));color:#171204;border:0;border-radius:12px;
+  padding:12px 18px;font-weight:700;font-size:15px;box-shadow:0 8px 24px rgba(245,197,24,.25)}
+.btn:active{transform:translateY(1px)}
+.btn.ghost{background:var(--card2);color:var(--text);border:1px solid var(--line2);box-shadow:none;font-weight:600}
+.btn.small{padding:8px 13px;font-size:13px;border-radius:10px}
+.btn:disabled{opacity:.55;cursor:wait}
+.card{background:var(--card);border:1px solid var(--line2);border-radius:var(--radius);
+  padding:18px;box-shadow:var(--shadow);backdrop-filter:blur(10px);margin-bottom:14px}
+.card h2{margin:0 0 6px;font-size:17px}
+.card h2 .gold{color:var(--gold)}
+.hint{color:var(--muted);font-size:13px;line-height:1.55}
+label{display:block;font-size:13px;color:var(--muted);margin:14px 0 6px;font-weight:600}
+input[type=text],input[type=password]{
+  width:100%;background:#0a0a12;border:1px solid var(--line2);border-radius:12px;color:var(--text);
+  padding:13px 14px;font-size:16px;outline:none}
+input:focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(245,197,24,.18)}
+.err{display:none;background:rgba(231,76,60,.12);border:1px solid rgba(231,76,60,.45);color:#ffb3a7;
+  border-radius:12px;padding:12px 14px;font-size:13.5px;line-height:1.55;margin-top:14px;white-space:pre-line}
+.warn{background:rgba(245,197,24,.09);border:1px solid rgba(245,197,24,.4);color:#ffe9a8;
+  border-radius:12px;padding:12px 14px;font-size:13.5px;line-height:1.6;margin-top:14px}
+.warn b{color:var(--gold2)}
+code{background:rgba(255,255,255,.08);padding:1px 6px;border-radius:6px;font-size:12.5px;word-break:break-all}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-bottom:14px}
+@media(min-width:760px){.grid{grid-template-columns:repeat(4,1fr)}}
+.stat{background:var(--card);border:1px solid var(--line2);border-radius:var(--radius);padding:15px;box-shadow:var(--shadow)}
+.stat .k{font-size:11.5px;text-transform:uppercase;letter-spacing:1.2px;color:var(--muted)}
+.stat .v{font-size:17px;font-weight:700;margin-top:6px;word-break:break-word}
+.stat .v.gold{color:var(--gold)}
+.cols{display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:900px){.cols{grid-template-columns:1.15fr .85fr}}
+#chat{display:flex;flex-direction:column;gap:9px;max-height:46vh;overflow-y:auto;padding:4px 2px;scroll-behavior:smooth}
+.bubble{max-width:86%;padding:11px 14px;border-radius:16px;font-size:15px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.bubble.me{align-self:flex-end;background:linear-gradient(180deg,var(--gold2),var(--gold));color:#171204;border-bottom-right-radius:5px;font-weight:600}
+.bubble.gabbar{align-self:flex-start;background:var(--card2);border:1px solid var(--line2);border-bottom-left-radius:5px}
+.bubble.sys{align-self:center;background:transparent;color:var(--muted);font-size:12.5px;text-align:center}
+.typing{display:inline-flex;gap:5px;padding:12px 16px}
+.typing i{width:7px;height:7px;border-radius:50%;background:var(--gold);animation:blink 1s infinite}
+.typing i:nth-child(2){animation-delay:.18s}.typing i:nth-child(3){animation-delay:.36s}
+@keyframes blink{0%,100%{opacity:.25;transform:translateY(0)}50%{opacity:1;transform:translateY(-3px)}}
+.confirm-row{margin-top:9px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+.chip{background:var(--card2);border:1px solid var(--line);color:var(--text);border-radius:999px;
+  padding:9px 14px;font-size:13.5px;font-weight:600}
+.chip:active{background:rgba(245,197,24,.2)}
+.screenbox{position:relative;background:#000;border:1px solid var(--line2);border-radius:14px;overflow:hidden;min-height:170px;
+  display:flex;align-items:center;justify-content:center}
+.screenbox img{width:100%;display:block;cursor:pointer}
+.screenbox .ph{color:var(--muted);font-size:13.5px;padding:34px 16px;text-align:center;line-height:1.6}
+.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+.row .spacer{flex:1}
+.switch{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);cursor:pointer;user-select:none}
+.switch input{accent-color:var(--gold);width:17px;height:17px}
+.list{font-size:13.5px;line-height:1.75;color:#ddd9ec}
+.list b{color:var(--gold2)}
+details summary{cursor:pointer;font-weight:700;font-size:15px;padding:2px 0}
+details .list{margin-top:10px;max-height:300px;overflow-y:auto}
+#composer{position:fixed;left:0;right:0;bottom:0;z-index:20;
+  background:linear-gradient(180deg,transparent,rgba(7,7,11,.92) 30%);
+  padding:22px 12px calc(12px + env(safe-area-inset-bottom))}
+#composer .inner{max-width:1080px;margin:0 auto;display:flex;gap:9px;align-items:flex-end}
+#cmdInput{flex:1;background:rgba(18,18,28,.96);border:1px solid var(--line);border-radius:16px;color:var(--text);
+  padding:14px 16px;font-size:16px;outline:none;box-shadow:var(--shadow)}
+#cmdInput:focus{border-color:var(--gold)}
+.round{width:52px;height:52px;border-radius:50%;flex:0 0 auto;font-size:21px;display:flex;align-items:center;justify-content:center}
+#micBtn.listening{background:linear-gradient(180deg,#ff7b6b,var(--red));color:#fff;animation:pulse 1.2s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(231,76,60,.5)}100%{box-shadow:0 0 0 16px rgba(231,76,60,0)}}
+.hidden{display:none!important}
+footer{color:var(--muted);font-size:12.5px;line-height:1.7;text-align:center;padding:8px 10px 4px}
+.orb{width:118px;height:118px;margin:8px auto 4px;border-radius:50%;position:relative;
+  background:radial-gradient(circle at 35% 32%,rgba(255,223,107,.9),rgba(245,197,24,.35) 42%,rgba(245,197,24,.05) 72%);
+  box-shadow:0 0 55px rgba(245,197,24,.35),inset 0 0 34px rgba(0,0,0,.45);animation:breathe 3.4s ease-in-out infinite}
+.orb::after{content:"";position:absolute;inset:-13px;border-radius:50%;border:1px dashed rgba(245,197,24,.4);animation:spin 16s linear infinite}
+@keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.05)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+.center{text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <svg class="logo" viewBox="0 0 512 512" aria-label="Gabbar logo">
+    <rect width="512" height="512" rx="110" fill="#0a0a0c"/>
+    <path d="M130 190 L105 70 L225 140 Z" fill="#16161c"/>
+    <path d="M382 190 L407 70 L287 140 Z" fill="#16161c"/>
+    <circle cx="256" cy="275" r="150" fill="#16161c"/>
+    <circle cx="200" cy="255" r="17" fill="#f5c518"/>
+    <circle cx="312" cy="255" r="17" fill="#f5c518"/>
+    <path d="M330 320 a95 95 0 1 1 -18 -62" fill="none" stroke="#ffffff" stroke-width="34" stroke-linecap="round"/>
+    <path d="M256 320 h82" stroke="#ffffff" stroke-width="34" stroke-linecap="round"/>
+  </svg>
+  <div>
+    <h1>GABBAR <span class="gold">AI AGENT</span></h1>
+    <div class="sub" id="headSub">Hosted Control Panel · laptop kahin se bhi control karo</div>
+  </div>
+  <div class="head-right">
+    <span class="pill"><span class="dot" id="statusDot"></span><span id="statusText">Connect nahi hai</span></span>
+  </div>
+</header>
+
+<!-- CONNECT SCREEN -->
+<section id="connectView">
+  <div class="card">
+    <div class="center"><div class="orb"></div>
+      <h2 style="font-size:20px">Laptop se <span class="gold">connect</span> karo</h2>
+      <div class="hint">Ye page sirf control panel hai. Asli Gabbar agent tumhare laptop par chalta hai —
+      ye panel usi se baat karke laptop chalata hai.</div>
+    </div>
+    <label for="addrInput">Agent ka address (Tailscale IP / HTTPS link / ghar ka Wi-Fi IP)</label>
+    <input type="text" id="addrInput" placeholder="100.101.102.103  ya  https://laptop-naam.tailnet.ts.net" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label for="tokenInput">Pairing code (laptop wale Gabbar page par dikhta hai)</label>
+    <input type="password" id="tokenInput" placeholder="Pairing code" autocomplete="off">
+    <div style="margin-top:18px"><button class="btn" id="connectBtn" style="width:100%">Connect karo</button></div>
+    <div class="err" id="connectErr"></div>
+    <div class="warn" id="mixedWarn" style="display:none"></div>
+    <div class="hint" style="margin-top:14px">
+      Address aur pairing code isi browser me save ho jayega, baar-baar nahi daalna padega.
+      Port na likho to <code>8765</code> apne aap lag jayega.
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>🔐 Security — <span class="gold">sach baat</span></h2>
+    <div class="list">
+      • Ye hosted page <b>sirf panel</b> hai, isme koi secret nahi hai. Asli agent hamesha tumhare <b>laptop par</b> chalta hai.<br>
+      • Kahin se bhi chalane ka sabse safe rasta <b>Tailscale</b> hai — laptop aur phone dono par Tailscale lagao, phir laptop ka <code>100.</code> wala private address yahan daalo. Sirf tumhare devices hi laptop tak pahunch sakenge.<br>
+      • <b>Pairing code kisi ko mat do.</b> Jiske paas address + code hoga, wo laptop chala sakta hai.<br>
+      • Router me <b>port forwarding kabhi mat karna</b> — usse poora internet tumhare laptop tak pahunch sakta hai.<br>
+      • Ye page <b>HTTPS</b> par hai aur laptop ka address <b>HTTP</b> hai to browser connection rok sakta hai (mixed content).
+      Iska hal: Tailscale ka HTTPS address use karo — laptop par <code>tailscale serve --bg 8765</code> chalane se
+      <code>https://laptop-naam.tailnet.ts.net</code> jaisa link milta hai, wahi yahan daalo.
+    </div>
+  </div>
+</section>
+
+<!-- DASHBOARD -->
+<section id="dashView" class="hidden">
+  <div class="grid">
+    <div class="stat"><div class="k">Laptop</div><div class="v gold" id="stComputer">—</div></div>
+    <div class="stat"><div class="k">Laptop time</div><div class="v" id="stTime">—</div></div>
+    <div class="stat"><div class="k">Battery</div><div class="v" id="stBattery">—</div></div>
+    <div class="stat"><div class="k">Connection</div><div class="v" id="stConn">—</div></div>
+  </div>
+
+  <div class="cols">
+    <div>
+      <div class="card">
+        <h2>🤖 Gabbar se <span class="gold">baat karo</span></h2>
+        <div class="hint" style="margin-bottom:10px">Hindi/English me bolo ya likho — app kholo, search karo, click karwao, type karwao, sab kaam.</div>
+        <div id="chat"></div>
+      </div>
+
+      <div class="card">
+        <h2>⚡ Quick actions</h2>
+        <div class="chips" id="quickChips"></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <div class="row">
+          <h2 style="margin:0">🖥️ Live screen</h2>
+          <span class="spacer"></span>
+          <label class="switch"><input type="checkbox" id="autoScreen"> Auto refresh</label>
+          <button class="btn ghost small" id="refreshScreenBtn">Refresh</button>
+        </div>
+        <div class="hint" style="margin:8px 0 10px">Screen par jahan tap karoge, laptop par wahi click hoga.</div>
+        <div class="screenbox" id="screenBox">
+          <div class="ph" id="screenPh">Screen dekhne ke liye Refresh dabao</div>
+          <img id="screenImg" class="hidden" alt="Laptop ki live screen">
+        </div>
+        <div class="list" id="screenState" style="margin-top:12px">Screen reading ki jaankari aa rahi hai…</div>
+      </div>
+
+      <div class="card">
+        <details>
+          <summary>🧠 Gabbar ki skills</summary>
+          <div class="list" id="skillsList">Load ho raha hai…</div>
+        </details>
+        <details style="margin-top:12px">
+          <summary>🗣️ Code words</summary>
+          <div class="list" id="codeWordsList">Load ho raha hai…</div>
+        </details>
+      </div>
+
+      <div class="card">
+        <h2>⚙️ Connection settings</h2>
+        <div class="list" id="connInfo">—</div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn ghost small" id="changeBtn">Address / code badlo</button>
+          <button class="btn ghost small" id="forgetBtn">Saved connection hatao</button>
+        </div>
+        <div class="hint" style="margin-top:12px">
+          Pairing code kisi ko mat do. Port forwarding kabhi mat karo — bahar se chalane ke liye Tailscale hi safe hai.
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  Gabbar AI Agent · Hosted panel sirf remote hai, asli agent laptop par chalta hai.<br>
+  Safe remote access = Tailscale private network. Pairing code = laptop ki chaabi, kisi ko mat do.
+</footer>
+</div>
+
+<!-- COMPOSER -->
+<div id="composer" class="hidden">
+  <div class="inner">
+    <button class="btn ghost round" id="micBtn" title="Bolke command do">🎤</button>
+    <input type="text" id="cmdInput" placeholder="Gabbar ko bolo… jaise: Chrome me YouTube kholo" autocomplete="off">
+    <button class="btn round" id="sendBtn" title="Bhejo">➤</button>
+  </div>
+</div>
+
+<script>
+"use strict";
+var LS_ADDR = "gabbar_hosted_addr";
+var LS_TOKEN = "gabbar_hosted_token";
+var base = "";        // e.g. http://100.101.102.103:8765
+var token = "";
+var connected = false;
+var statusTimer = null, stateTimer = null, screenTimer = null;
+var listening = false, recognizer = null;
+
+function $(id){ return document.getElementById(id); }
+function esc(s){
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
+    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
+  });
+}
+
+/* Address normalize: scheme na ho to http://, port na ho (aur https na ho) to :8765 */
+function normalizeAddr(raw){
+  var a = String(raw || "").trim().replace(/\/+$/, "");
+  if(!a) return "";
+  if(!/^https?:\/\//i.test(a)) a = "http://" + a;
+  try{
+    var u = new URL(a);
+    if(!u.port && u.protocol === "http:") u.port = "8765";
+    return u.origin;
+  }catch(e){ return ""; }
+}
+function isMixedContent(addr){
+  return location.protocol === "https:" && /^http:\/\//i.test(addr);
+}
+function mixedHelp(){
+  return "<b>Browser rok sakta hai:</b> ye panel HTTPS par hai, lekin laptop ka address HTTP hai — " +
+    "browser isey mixed content keh kar block kar deta hai.<br>" +
+    "Hal: laptop par Tailscale lagakar <code>tailscale serve --bg 8765</code> chalao, " +
+    "jo <code>https://laptop-naam.tailnet.ts.net</code> link mile wahi address yahan daalo. " +
+    "Ya panel ko laptop ke apne page (<code>http://127.0.0.1:8765</code>) se chalao.";
+}
+
+function api(path, body){
+  var opts = { method: body ? "POST" : "GET",
+               headers: { "Content-Type": "application/json", "X-Gabbar-Token": token } };
+  if(body) opts.body = JSON.stringify(body);
+  return fetch(base + path, opts).then(function(r){
+    return r.json().catch(function(){ return { ok:false, reply:"Agent se ajeeb jawab aaya (HTTP " + r.status + ")." }; })
+      .then(function(d){
+        if(r.status === 401) throw new Error("Pairing code galat hai. Laptop wale Gabbar page par sahi code dekho.");
+        return d;
+      });
+  }).catch(function(e){
+    if(e && e.message && e.message.indexOf("Pairing code") === 0) throw e;
+    var msg = "Laptop tak pahunch nahi ho rahi. Check karo: laptop ON hai, Gabbar agent chal raha hai, " +
+              "address sahi hai, aur phone-laptop ek hi Wi-Fi ya Tailscale par hain.";
+    if(isMixedContent(base)) msg += "\n\nEk aur wajah ho sakti hai: ye panel HTTPS par hai aur laptop ka address HTTP hai, " +
+      "browser aisi connection rok deta hai. Tailscale ka HTTPS address (tailscale serve) use karo.";
+    throw new Error(msg);
+  });
+}
+
+/* ---------- Chat ---------- */
+function bubble(text, who){
+  var d = document.createElement("div");
+  d.className = "bubble " + (who || "gabbar");
+  d.textContent = text;
+  $("chat").appendChild(d);
+  $("chat").scrollTop = $("chat").scrollHeight;
+  return d;
+}
+function showTyping(){
+  var d = document.createElement("div");
+  d.className = "bubble gabbar typing";
+  d.innerHTML = "<i></i><i></i><i></i>";
+  $("chat").appendChild(d);
+  $("chat").scrollTop = $("chat").scrollHeight;
+  return d;
+}
+function showResult(d){
+  if(!d) return;
+  var text = d.reply || (d.ok ? "Ho gaya bhai." : "Kuch gadbad ho gayi.");
+  var b = bubble(text, "gabbar");
+  if(d.pending_id){
+    var row = document.createElement("div");
+    row.className = "confirm-row";
+    var btn = document.createElement("button");
+    btn.className = "btn small";
+    btn.textContent = "Haan, kar do";
+    btn.onclick = function(){
+      btn.disabled = true; btn.textContent = "Kar raha hoon…";
+      api("/api/confirm", { pending_id: d.pending_id })
+        .then(function(r){ row.remove(); showResult(r); refreshScreen(); })
+        .catch(function(e){ btn.disabled = false; btn.textContent = "Haan, kar do"; bubble(e.message, "gabbar"); });
+    };
+    row.appendChild(btn);
+    b.appendChild(row);
+    $("chat").scrollTop = $("chat").scrollHeight;
+  }
+}
+function sendCommand(text){
+  text = String(text || "").trim();
+  if(!text || !connected) return;
+  bubble(text, "me");
+  var t = showTyping();
+  api("/api/command", { text: text })
+    .then(function(d){ t.remove(); showResult(d); refreshScreen(); loadScreenState(); })
+    .catch(function(e){ t.remove(); bubble(e.message, "gabbar"); setConn(false); });
+}
+
+/* ---------- Live screen ---------- */
+function refreshScreen(){
+  if(!connected) return;
+  var img = $("screenImg");
+  img.src = base + "/api/screen?t=" + Date.now() + "&token=" + encodeURIComponent(token);
+}
+$("screenImg").addEventListener("load", function(){
+  $("screenImg").classList.remove("hidden");
+  $("screenPh").classList.add("hidden");
+});
+$("screenImg").addEventListener("error", function(){
+  if(!connected) return;
+  $("screenImg").classList.add("hidden");
+  $("screenPh").classList.remove("hidden");
+  $("screenPh").textContent = "Screen nahi aa rahi. Laptop locked to nahi hai? Refresh dobara dabao.";
+});
+$("screenImg").addEventListener("click", function(e){
+  var r = e.target.getBoundingClientRect();
+  var x = Math.round((e.clientX - r.left) / r.width * 1000) / 10;
+  var y = Math.round((e.clientY - r.top) / r.height * 1000) / 10;
+  api("/api/action", { action: "click_at", extra: { x_pct: x, y_pct: y } })
+    .then(function(){ setTimeout(refreshScreen, 600); })
+    .catch(function(err){ bubble(err.message, "gabbar"); });
+});
+$("refreshScreenBtn").addEventListener("click", refreshScreen);
+$("autoScreen").addEventListener("change", function(e){
+  clearInterval(screenTimer); screenTimer = null;
+  if(e.target.checked){
+    refreshScreen();
+    screenTimer = setInterval(refreshScreen, 2500);
+  }
+});
+
+/* ---------- Status / screen-state / skills ---------- */
+function setConn(on){
+  connected = on;
+  $("statusDot").className = "dot" + (on ? " on" : "");
+  $("statusText").textContent = on ? "Laptop connected" : "Connection toota";
+  $("stConn").textContent = on ? "🟢 Online" : "🔴 Offline";
+}
+function loadStatus(){
+  return api("/api/status").then(function(s){
+    setConn(true);
+    $("stComputer").textContent = s.computer || "Laptop";
+    $("stTime").textContent = s.time || "—";
+    $("stBattery").textContent = s.battery || "—";
+    $("headSub").textContent = (s.computer || "Laptop") + " · " + base;
+  });
+}
+function loadScreenState(){
+  if(!connected) return;
+  api("/api/screen-state").then(function(st){
+    var n = st.elements ? st.elements.length : 0;
+    $("screenState").innerHTML =
+      "👁️ Screen reading: <b>" + (st.enabled ? "ON" : "Band") + "</b><br>" +
+      "🪟 Window: <b>" + esc(st.window || "—") + "</b><br>" +
+      "🔘 Screen par " + n + " cheezein dikh rahi hain · Last read: " + esc(st.updated_at || "—") +
+      (st.summary ? "<br>" + esc(st.summary) : "");
+    var cw = st.code_words || {};
+    var keys = Object.keys(cw);
+    $("codeWordsList").innerHTML = keys.length
+      ? keys.map(function(k){ return "“" + esc(k) + "” → " + esc(cw[k]); }).join("<br>")
+      : "Koi code word nahi mila.";
+  }).catch(function(){});
+}
+function loadSkills(){
+  api("/api/skills").then(function(d){
+    var list = (d && d.skills) || [];
+    $("skillsList").innerHTML = list.length
+      ? list.map(function(x){ return "<b>" + esc(x.app) + "</b>: " + esc((x.tasks || []).join(", ")); }).join("<br>")
+      : "Skills load nahi hui.";
+  }).catch(function(){ $("skillsList").textContent = "Skills load nahi hui."; });
+}
+
+/* ---------- Quick actions ---------- */
+var QUICK = [
+  ["👁️ Screen padho", "screen padho"],
+  ["📸 Screenshot", "screenshot lo"],
+  ["🌐 Chrome kholo", "Chrome kholo"],
+  ["▶️ YouTube kholo", "YouTube kholo"],
+  ["💬 WhatsApp kholo", "WhatsApp kholo"],
+  ["🔊 Volume badhao", "volume badhao"],
+  ["🔉 Volume kam karo", "volume kam karo"],
+  ["⏯️ Play / Pause", "play pause karo"],
+  ["⏎ Enter dabao", "Gabbar enter"],
+  ["🔒 Laptop lock karo", "laptop lock karo"]
+];
+QUICK.forEach(function(q){
+  var b = document.createElement("button");
+  b.className = "chip"; b.textContent = q[0];
+  b.addEventListener("click", function(){ sendCommand(q[1]); });
+  $("quickChips").appendChild(b);
+});
+
+/* ---------- Voice ---------- */
+function toggleVoice(){
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!SR){ bubble("Is browser me voice nahi hai bhai. Chrome ya Edge me panel kholo, wahan mic chalega.", "gabbar"); return; }
+  if(listening){ listening = false; if(recognizer) recognizer.stop(); $("micBtn").classList.remove("listening"); return; }
+  listening = true;
+  $("micBtn").classList.add("listening");
+  bubble("Sun raha hoon bhai, bolo… (band karne ke liye mic dobara dabao)", "sys");
+  var start = function(){
+    if(!listening) return;
+    recognizer = new SR();
+    recognizer.lang = "hi-IN";
+    recognizer.continuous = true;
+    recognizer.interimResults = false;
+    recognizer.onresult = function(e){
+      for(var i = e.resultIndex; i < e.results.length; i++){
+        if(e.results[i].isFinal){
+          var t = e.results[i][0].transcript.trim();
+          if(t) sendCommand(t);
+        }
+      }
+    };
+    recognizer.onend = function(){ if(listening) setTimeout(start, 400); };
+    recognizer.onerror = function(ev){
+      if(ev && (ev.error === "not-allowed" || ev.error === "service-not-allowed")){
+        listening = false; $("micBtn").classList.remove("listening");
+        bubble("Mic ki permission nahi mili. Browser settings me is site ko microphone allow karo.", "gabbar");
+      }
+    };
+    try{ recognizer.start(); }catch(e){}
+  };
+  start();
+}
+$("micBtn").addEventListener("click", toggleVoice);
+
+/* ---------- Composer ---------- */
+function submitComposer(){
+  var v = $("cmdInput").value;
+  $("cmdInput").value = "";
+  sendCommand(v);
+}
+$("sendBtn").addEventListener("click", submitComposer);
+$("cmdInput").addEventListener("keydown", function(e){ if(e.key === "Enter") submitComposer(); });
+
+/* ---------- Connect flow ---------- */
+function showDash(){
+  $("connectView").classList.add("hidden");
+  $("dashView").classList.remove("hidden");
+  $("composer").classList.remove("hidden");
+  $("connInfo").innerHTML = "Address: <code>" + esc(base) + "</code><br>Pairing code browser me save hai (kisi ko mat do).";
+}
+function showConnect(msg){
+  clearInterval(statusTimer); clearInterval(stateTimer); clearInterval(screenTimer);
+  statusTimer = stateTimer = screenTimer = null;
+  $("autoScreen").checked = false;
+  connected = false;
+  $("dashView").classList.add("hidden");
+  $("composer").classList.add("hidden");
+  $("connectView").classList.remove("hidden");
+  $("statusDot").className = "dot";
+  $("statusText").textContent = "Connect nahi hai";
+  $("headSub").textContent = "Hosted Control Panel · laptop kahin se bhi control karo";
+  if(msg){
+    var e = $("connectErr"); e.textContent = msg; e.style.display = "block";
+  }
+}
+function startPolling(){
+  clearInterval(statusTimer); clearInterval(stateTimer);
+  statusTimer = setInterval(function(){ loadStatus().catch(function(){ setConn(false); }); }, 15000);
+  stateTimer = setInterval(loadScreenState, 10000);
+}
+function doConnect(addrRaw, tok, silent){
+  var addr = normalizeAddr(addrRaw);
+  var err = $("connectErr");
+  err.style.display = "none";
+  if(!addr){
+    if(!silent){ err.textContent = "Address sahi nahi lag raha. Tailscale ka 100. wala IP ya HTTPS link daalo."; err.style.display = "block"; }
+    return Promise.reject(new Error("bad addr"));
+  }
+  if(!tok){
+    if(!silent){ err.textContent = "Pairing code daalo — laptop wale Gabbar page par dikhta hai."; err.style.display = "block"; }
+    return Promise.reject(new Error("no token"));
+  }
+  base = addr; token = tok;
+  var warn = $("mixedWarn");
+  if(isMixedContent(addr)){ warn.innerHTML = mixedHelp(); warn.style.display = "block"; }
+  else warn.style.display = "none";
+  var btn = $("connectBtn");
+  btn.disabled = true; btn.textContent = "Connect ho raha hai…";
+  return loadStatus().then(function(){
+    try{
+      localStorage.setItem(LS_ADDR, addrRaw);
+      localStorage.setItem(LS_TOKEN, tok);
+    }catch(e){}
+    showDash();
+    if(!$("chat").children.length)
+      bubble("Aa gaya bhai! Main Gabbar, tumhara laptop mere haath me hai. Bolo kya karna hai — app kholun, search karun, screen padhun?", "gabbar");
+    refreshScreen(); loadScreenState(); loadSkills(); startPolling();
+  }).catch(function(e){
+    setConn(false);
+    if(!silent){ err.textContent = e.message; err.style.display = "block"; }
+    throw e;
+  }).then(function(){ btn.disabled = false; btn.textContent = "Connect karo"; },
+          function(){ btn.disabled = false; btn.textContent = "Connect karo"; });
+}
+$("connectBtn").addEventListener("click", function(){
+  doConnect($("addrInput").value, $("tokenInput").value.trim(), false).catch(function(){});
+});
+$("addrInput").addEventListener("input", function(){
+  var addr = normalizeAddr($("addrInput").value);
+  var warn = $("mixedWarn");
+  if(addr && isMixedContent(addr)){ warn.innerHTML = mixedHelp(); warn.style.display = "block"; }
+  else warn.style.display = "none";
+});
+$("tokenInput").addEventListener("keydown", function(e){
+  if(e.key === "Enter") $("connectBtn").click();
+});
+$("changeBtn").addEventListener("click", function(){ showConnect(""); });
+$("forgetBtn").addEventListener("click", function(){
+  try{ localStorage.removeItem(LS_ADDR); localStorage.removeItem(LS_TOKEN); }catch(e){}
+  $("addrInput").value = ""; $("tokenInput").value = "";
+  showConnect("Saved connection hata diya. Dobara connect karne ke liye address aur pairing code daalo.");
+});
+
+/* Saved connection ho to seedha connect try karo */
+(function init(){
+  var savedAddr = "", savedToken = "";
+  try{
+    savedAddr = localStorage.getItem(LS_ADDR) || "";
+    savedToken = localStorage.getItem(LS_TOKEN) || "";
+  }catch(e){}
+  if(savedAddr) $("addrInput").value = savedAddr;
+  if(savedToken) $("tokenInput").value = savedToken;
+  if(savedAddr && savedToken){
+    doConnect(savedAddr, savedToken, true).catch(function(){
+      showConnect("Saved address par laptop nahi mila. Laptop ON hai aur Gabbar agent chal raha hai? " +
+                  "Address check karke Connect dabao." +
+                  (isMixedContent(normalizeAddr(savedAddr))
+                    ? "\n\nNote: ye panel HTTPS par hai aur saved address HTTP hai — browser rok sakta hai. Tailscale HTTPS address use karo."
+                    : ""));
+    });
+  }
+})();
+</script>
+</body>
+</html>
