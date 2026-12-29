@@ -3,6 +3,14 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Stable signing: CI provides one permanent keystore via environment
+// variables so every APK installs over the previous one. Without them
+// (local builds) the default debug signing is used.
+val keystorePath: String? = System.getenv("KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val keystorePassword: String? = System.getenv("KEYSTORE_PASSWORD")
+val keyAliasName: String? = System.getenv("KEY_ALIAS")
+val keyPasswordValue: String? = System.getenv("KEY_PASSWORD")
+
 android {
     namespace = "com.gabbar.phone"
     compileSdk = 35
@@ -11,17 +19,36 @@ android {
         applicationId = "com.gabbar.phone"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "3.0"
+        versionCode = 4
+        versionName = "4.0"
+    }
+
+    signingConfigs {
+        if (keystorePath != null) {
+            create("stable") {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = keyAliasName
+                keyPassword = keyPasswordValue
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (keystorePath != null) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (keystorePath != null) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
         }
     }
 
@@ -35,6 +62,6 @@ android {
 }
 
 dependencies {
-    // Koi heavy dependency nahi - sirf Android framework + Kotlin stdlib.
+    // No heavy dependencies - Android framework + Kotlin stdlib only.
     implementation(kotlin("stdlib"))
 }
