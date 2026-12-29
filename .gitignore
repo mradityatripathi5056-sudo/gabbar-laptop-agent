@@ -3,3 +3,5 @@ gabbar_memory.json
 gabbar.log
 __pycache__/
 *.pyc
+gabbar_routines.json
+gabbar.log
