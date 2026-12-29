@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -29,10 +30,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 APP_NAME = "Gabbar Laptop Agent"
-VERSION = "3.1.0"
+VERSION = "3.2.0"
+START_TIME = time.time()
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 MEMORY_PATH = BASE_DIR / "gabbar_memory.json"  # user ki yaadein - ZIP/repo me kabhi nahi
+ROUTINES_PATH = BASE_DIR / "gabbar_routines.json"
 LOG_PATH = BASE_DIR / "gabbar.log"
 IS_WINDOWS = os.name == "nt"
 PENDING = {}
@@ -41,6 +44,8 @@ PENDING_LOCK = threading.Lock()
 # Activity / task log (UI me dikhta hai)
 ACTIVITY = []
 ACTIVITY_LOCK = threading.Lock()
+HISTORY = []          # pichle commands (phone History screen ke liye)
+HISTORY_LOCK = threading.Lock()
 
 
 def log_activity(kind, text):
@@ -306,23 +311,57 @@ def screen_size():
     return 1920, 1080
 
 
-def take_screenshot():
+_SHOT_CACHE = {"at": 0, "key": None, "data": None}
+_SHOT_LOCK = threading.Lock()
+
+
+def take_screenshot(quality=None, width=None):
+    """Screenshot. quality (30-95) do to JPEG chhota/fast milega phone ke liye,
+    width do to utni chaudai par resize. 1.2s cache - baar-baar PowerShell
+    nahi chalega, isse lag aur disconnect kam hota hai."""
     if not IS_WINDOWS:
         return None, "Screenshot sirf Windows laptop par milega."
-    path = Path(tempfile.gettempdir()) / "gabbar_screen.png"
-    script = (
-        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
-        "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen; "
-        "$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; "
-        "$g=[System.Drawing.Graphics]::FromImage($bmp); "
-        "$g.CopyFromScreen($b.Left,$b.Top,0,0,$bmp.Size); "
-        f"$bmp.Save({ps_quote(str(path))},[System.Drawing.Imaging.ImageFormat]::Png); "
-        "$g.Dispose(); $bmp.Dispose()"
-    )
-    ok, msg = ps(script, timeout=20)
-    if not ok or not path.exists():
-        return None, msg or "Screenshot nahi ban paya."
-    return path.read_bytes(), "Screenshot ready hai."
+    key = (quality, width)
+    with _SHOT_LOCK:
+        if _SHOT_CACHE["data"] and _SHOT_CACHE["key"] == key \
+                and time.time() - _SHOT_CACHE["at"] < 1.2:
+            return _SHOT_CACHE["data"], "Screenshot ready hai."
+        ext = "jpg" if quality else "png"
+        path = Path(tempfile.gettempdir()) / f"gabbar_screen.{ext}"
+        script = (
+            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
+            "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen; "
+            "$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; "
+            "$g=[System.Drawing.Graphics]::FromImage($bmp); "
+            "$g.CopyFromScreen($b.Left,$b.Top,0,0,$bmp.Size); $g.Dispose(); "
+        )
+        if width and width > 0:
+            script += (
+                f"$w={int(width)}; $h=[int]($bmp.Height*$w/$bmp.Width); "
+                "$small=New-Object System.Drawing.Bitmap $w,$h; "
+                "$g2=[System.Drawing.Graphics]::FromImage($small); "
+                "$g2.InterpolationMode='HighQualityBicubic'; "
+                "$g2.DrawImage($bmp,0,0,$w,$h); $g2.Dispose(); $bmp.Dispose(); $bmp=$small; "
+            )
+        if quality:
+            q = max(30, min(95, int(quality)))
+            script += (
+                "$enc=[System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | "
+                "Where-Object {$_.MimeType -eq 'image/jpeg'}; "
+                "$ep=New-Object System.Drawing.Imaging.EncoderParameters 1; "
+                f"$ep.Param[0]=New-Object System.Drawing.Imaging.EncoderParameter "
+                f"([System.Drawing.Imaging.Encoder]::Quality,[long]{q}); "
+                f"$bmp.Save({ps_quote(str(path))},$enc,$ep); "
+            )
+        else:
+            script += f"$bmp.Save({ps_quote(str(path))},[System.Drawing.Imaging.ImageFormat]::Png); "
+        script += "$bmp.Dispose()"
+        ok, msg = ps(script, timeout=20)
+        if not ok or not path.exists():
+            return None, msg or "Screenshot nahi ban paya."
+        data = path.read_bytes()
+        _SHOT_CACHE.update({"at": time.time(), "key": key, "data": data})
+        return data, "Screenshot ready hai."
 
 
 def local_ips():
@@ -387,7 +426,39 @@ def tailscale_status():
     return data
 
 
+_STATUS_CACHE = {"at": 0, "data": None}
+_BATTERY_CACHE = {"at": 0, "text": ""}
+
+
+def _battery_text():
+    if time.time() - _BATTERY_CACHE["at"] < 60:
+        return _BATTERY_CACHE["text"]
+    text = ""
+    if IS_WINDOWS:
+        ok, out = ps(
+            "$b=Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1; "
+            "if($b){ \"$($b.EstimatedChargeRemaining)|$($b.BatteryStatus)\" } else { 'NA' }",
+            timeout=10,
+        )
+        if ok and "|" in out:
+            pct, st = out.split("|", 1)
+            text = f"{pct}% ({'charging' if st.strip() == '2' else 'battery par'})"
+    _BATTERY_CACHE.update({"at": time.time(), "text": text})
+    return text
+
+
 def system_status(include_token=False):
+    # Halka status: bhaari hisse 10s cache, taaki phone ki 5s polling aur
+    # lambe AI call ek dusre ko block na karein (disconnect/lag ka ilaaj)
+    if _STATUS_CACHE["data"] is not None and time.time() - _STATUS_CACHE["at"] < 10:
+        data = dict(_STATUS_CACHE["data"])
+        data["time"] = time.strftime("%d %b %Y, %I:%M %p")
+        data["ai_connected"] = bool(CONFIG.get("gemini_api_key"))
+        data["ai_model"] = CONFIG.get("gemini_model", "gemini-2.5-flash")
+        data["screen_window"] = SCREEN_STATE.get("window", "")
+        if include_token:
+            data["pairing_token"] = TOKEN
+        return data
     total, used, free = shutil.disk_usage(str(Path.home()))
     data = {
         "app": APP_NAME, "version": VERSION, "computer": socket.gethostname(),
@@ -405,15 +476,10 @@ def system_status(include_token=False):
         "memory_count": len(load_memory()),
         "wake_word": CONFIG.get("wake_word", "gabbar"),
     }
-    if IS_WINDOWS:
-        ok, out = ps(
-            "$b=Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1; "
-            "if($b){ \"$($b.EstimatedChargeRemaining)|$($b.BatteryStatus)\" } else { 'NA' }",
-            timeout=10,
-        )
-        if ok and "|" in out:
-            pct, st = out.split("|", 1)
-            data["battery"] = f"{pct}% ({'charging' if st.strip() == '2' else 'battery par'})"
+    batt = _battery_text()
+    if batt:
+        data["battery"] = batt
+    _STATUS_CACHE.update({"at": time.time(), "data": dict(data)})
     if include_token:
         data["pairing_token"] = TOKEN
     return data
@@ -631,22 +697,14 @@ def gemini_locate_on_screen(target):
     data, _ = take_screenshot()
     if data is None:
         return None
-    model = CONFIG.get("gemini_model", "gemini-2.5-flash")
     prompt = (f"Find the UI element named or meaning '{target}' in this screenshot. "
               "Reply JSON only: {\"found\":true,\"x_pct\":50,\"y_pct\":50} "
               "with center coordinates as percent of width/height, or {\"found\":false}.")
-    body = json.dumps({"contents": [{"parts": [
-        {"text": prompt},
-        {"inline_data": {"mime_type": "image/png",
-                         "data": base64.b64encode(data).decode()}},
-    ]}]}).encode()
-    req = urllib.request.Request(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        data=body, headers={"Content-Type": "application/json", "x-goog-api-key": key})
+    parts = [{"text": prompt},
+             {"inline_data": {"mime_type": "image/png",
+                              "data": base64.b64encode(data).decode()}}]
     try:
-        with urllib.request.urlopen(req, timeout=45) as r:
-            resp = json.loads(r.read().decode())
-        text = resp["candidates"][0]["content"]["parts"][0]["text"]
+        text = gemini_request(parts, timeout=45)
         text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
         found = json.loads(text)
         if found.get("found"):
@@ -1548,19 +1606,93 @@ AI_PERSONA = (
 )
 
 
-def gemini_generate(prompt, timeout=45):
+MODEL_FALLBACKS = ["gemini-2.5-flash", "gemini-2.0-flash",
+                   "gemini-2.5-flash-lite", "gemini-1.5-flash",
+                   "gemini-2.0-flash-lite"]
+
+
+class GeminiError(Exception):
+    """Saaf English error, user ko dikhane layak."""
+
+
+def _model_chain():
+    first = str(CONFIG.get("gemini_model", "gemini-2.5-flash")).strip()
+    chain = [first] + [m for m in MODEL_FALLBACKS if m != first]
+    return [m for m in chain if m]
+
+
+def gemini_request(parts, timeout=45):
+    """Gemini ko bhejo. Model 404 de (key par wo model nahi hai) to agla
+    model try karo; jo chal jaye use config me save kar do taaki agli
+    baar seedha wahi lage. Yahi 'HTTP Error 404' wali dikkat ka ilaaj hai."""
     key = str(CONFIG.get("gemini_api_key", "")).strip()
     if not key:
-        return None
-    model = CONFIG.get("gemini_model", "gemini-2.5-flash")
-    body = json.dumps({"contents": [{"parts": [{"text": prompt}]}],
+        raise GeminiError("No AI key saved. Add your Gemini API key in Settings.")
+    body = json.dumps({"contents": [{"parts": parts}],
                        "generationConfig": {"temperature": 0.4}}).encode()
+    last_err = None
+    for model in _model_chain():
+        req = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            data=body, headers={"Content-Type": "application/json", "x-goog-api-key": key})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = json.loads(r.read().decode())
+            if CONFIG.get("gemini_model") != model:
+                CONFIG["gemini_model"] = model
+                save_config(CONFIG)
+                log_activity("settings", f"AI model khud theek ho gaya: {model}")
+            return data["candidates"][0]["content"]["parts"][0]["text"]
+        except urllib.error.HTTPError as e:
+            last_err = e
+            if e.code in (404, 400):
+                continue  # ye model is key par nahi, agla try karo
+            if e.code in (401, 403):
+                raise GeminiError("AI key is not valid. Check the Gemini API key in Settings.")
+            if e.code == 429:
+                raise GeminiError("AI quota is finished for now. Try again in a little while.")
+            raise GeminiError(f"AI service error (HTTP {e.code}). Local commands still work.")
+        except Exception as e:
+            raise GeminiError(f"Could not reach the AI service ({e}). Check laptop internet.")
+    raise GeminiError("No AI model worked with this key. Open Settings and pick a model "
+                      "from the list, or check the key.")
+
+
+def gemini_generate(prompt, timeout=45):
+    if not str(CONFIG.get("gemini_api_key", "")).strip():
+        return None
+    return gemini_request([{"text": prompt}], timeout=timeout)
+
+
+def gemini_models():
+    """Key se available models ki list (phone Settings me choose karne ke liye)."""
+    key = str(CONFIG.get("gemini_api_key", "")).strip()
+    if not key:
+        return {"ok": False, "reply": "No AI key saved yet. Add the key first, then models will load.",
+                "models": [], "current": CONFIG.get("gemini_model", "")}
     req = urllib.request.Request(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        data=body, headers={"Content-Type": "application/json", "x-goog-api-key": key})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        data = json.loads(r.read().decode())
-    return data["candidates"][0]["content"]["parts"][0]["text"]
+        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100",
+        headers={"x-goog-api-key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        msg = ("AI key is not valid. Check the Gemini API key in Settings."
+               if e.code in (400, 401, 403) else f"Could not load models (HTTP {e.code}).")
+        return {"ok": False, "reply": msg, "models": [],
+                "current": CONFIG.get("gemini_model", "")}
+    except Exception as e:
+        return {"ok": False, "reply": f"Could not reach the AI service ({e}).",
+                "models": [], "current": CONFIG.get("gemini_model", "")}
+    models = []
+    for m in data.get("models", []):
+        methods = m.get("supportedGenerationMethods") or []
+        if "generateContent" in methods:
+            name = str(m.get("name", "")).replace("models/", "")
+            if name:
+                models.append({"id": name, "name": m.get("displayName") or name})
+    models.sort(key=lambda m: (0 if "flash" in m["id"] else 1, m["id"]))
+    return {"ok": True, "models": models, "current": CONFIG.get("gemini_model", "")}
 
 
 def ai_plan(text):
@@ -1609,8 +1741,10 @@ def ai_plan(text):
                         extra = {"x_pct": float(m.group(1)), "y_pct": float(m.group(2))}
                 actions.append((name, val, extra))
         return str(plan.get("reply", "")), actions
-    except Exception as e:
-        return f"AI brain se jawab nahi aaya ({e}). Local engine chal raha hai, basic commands bolo.", []
+    except GeminiError as e:
+        return f"{e} Basic commands still work.", []
+    except Exception:
+        return "AI could not answer right now. Basic commands still work.", []
 
 
 def run_actions(actions, confirmed=False):
@@ -1660,6 +1794,9 @@ def handle_command(text):
     low = raw.lower().strip(" .!?")
     remember_turn("user", raw)
     log_activity("command", raw)
+    with HISTORY_LOCK:
+        HISTORY.append({"time": time.strftime("%I:%M %p"), "text": raw[:200]})
+        del HISTORY[:-50]
 
     def done(result):
         remember_turn("gabbar", result.get("reply", ""))
@@ -2095,7 +2232,107 @@ MANIFEST = json.dumps({
 })
 
 
+# ---------------------------------------------------------------------------
+# Extreme features: system stats, apps, routines
+# ---------------------------------------------------------------------------
+_SYSTEM_CACHE = {"at": 0, "data": None}
+_APPS_CACHE = {"at": 0, "data": None}
+
+
+def system_stats():
+    if _SYSTEM_CACHE["data"] is not None and time.time() - _SYSTEM_CACHE["at"] < 10:
+        return dict(_SYSTEM_CACHE["data"])
+    total, used, free = shutil.disk_usage(str(Path.home()))
+    data = {"computer": socket.gethostname(),
+            "os": f"{platform.system()} {platform.release()}",
+            "disk_free_gb": round(free / 1e9, 1), "disk_total_gb": round(total / 1e9, 1),
+            "battery": _battery_text(),
+            "uptime_min": int((time.time() - START_TIME) / 60),
+            "cpu_percent": None, "ram_used_gb": None, "ram_total_gb": None}
+    if IS_WINDOWS:
+        ok, out = ps(
+            "$cpu=(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; "
+            "$os=Get-CimInstance Win32_OperatingSystem; "
+            "\"$cpu|$([math]::Round(($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)/1MB,1))|"
+            "$([math]::Round($os.TotalVisibleMemorySize/1MB,1))\"", timeout=15)
+        if ok and out.count("|") == 2:
+            cpu, ram_used, ram_total = out.split("|")
+            try:
+                data["cpu_percent"] = int(float(cpu))
+                data["ram_used_gb"] = float(ram_used)
+                data["ram_total_gb"] = float(ram_total)
+            except ValueError:
+                pass
+    else:
+        try:
+            data["cpu_percent"] = min(100, int(os.getloadavg()[0] * 25))
+            mem = {}
+            for line in Path("/proc/meminfo").read_text().splitlines():
+                k, _, v = line.partition(":")
+                mem[k] = int(v.split()[0]) / 1e6
+            data["ram_total_gb"] = round(mem.get("MemTotal", 0), 1)
+            data["ram_used_gb"] = round(mem.get("MemTotal", 0) - mem.get("MemAvailable", 0), 1)
+        except Exception:
+            pass
+    _SYSTEM_CACHE.update({"at": time.time(), "data": dict(data)})
+    return data
+
+
+def installed_apps():
+    if _APPS_CACHE["data"] is not None and time.time() - _APPS_CACHE["at"] < 300:
+        return list(_APPS_CACHE["data"])
+    names = {name.title() for name in APPS}
+    if IS_WINDOWS:
+        roots = [Path(os.environ.get("ProgramData", "")) / "Microsoft/Windows/Start Menu/Programs",
+                 Path.home() / "AppData/Roaming/Microsoft/Windows/Start Menu/Programs"]
+        for root in roots:
+            try:
+                for lnk in root.rglob("*.lnk"):
+                    n = lnk.stem.strip()
+                    if n and not n.lower().startswith(("uninstall", "readme")):
+                        names.add(n)
+            except Exception:
+                pass
+    apps = sorted(names, key=str.lower)[:300]
+    _APPS_CACHE.update({"at": time.time(), "data": list(apps)})
+    return apps
+
+
+def load_routines():
+    try:
+        data = json.loads(ROUTINES_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_routines(data):
+    ROUTINES_PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def run_routine(name):
+    routines = load_routines()
+    commands = routines.get(name) or []
+    if not commands:
+        return {"ok": False, "reply": f"Routine '{name}' nahi mili."}
+    replies, steps = [], []
+    for cmd in commands[:20]:
+        result = handle_command(str(cmd))
+        replies.append(result.get("reply", ""))
+        steps.extend(result.get("steps") or [])
+        if result.get("needs_confirmation"):
+            return {"ok": False, "needs_confirmation": True,
+                    "pending_id": result.get("pending_id"),
+                    "reply": "\n".join(replies), "steps": steps}
+    return {"ok": True, "reply": f"Routine '{name}' ho gayi.\n" + "\n".join(replies),
+            "steps": steps}
+
+
+
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"  # keep-alive: phone baar-baar reconnect nahi karega
+    timeout = 60
+
     def log_message(self, fmt, *args):
         pass
 
@@ -2169,11 +2406,31 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"activity": items})
         if path == "/api/memory":
             return self.send_json({"memory": load_memory()})
+        if path == "/api/models":
+            return self.send_json(gemini_models())
+        if path == "/api/system":
+            return self.send_json(system_stats())
+        if path == "/api/apps":
+            return self.send_json({"apps": installed_apps()})
+        if path == "/api/clipboard":
+            ok, out = ps("Get-Clipboard -Raw", timeout=10) if IS_WINDOWS else (True, "")
+            return self.send_json({"ok": ok, "text": out[:5000] if ok else ""})
+        if path == "/api/routines":
+            return self.send_json({"routines": load_routines()})
+        if path == "/api/history":
+            with HISTORY_LOCK:
+                items = list(reversed(HISTORY[-50:]))
+            return self.send_json({"history": items})
         if path == "/api/screen":
-            data, msg = take_screenshot()
+            try:
+                q = int(query.get("q", [0])[0]) or None
+                w = int(query.get("w", [0])[0]) or None
+            except ValueError:
+                q = w = None
+            data, msg = take_screenshot(quality=q, width=w)
             if data is None:
                 return self.send_json({"ok": False, "reply": msg}, 500)
-            return self.send_bytes(data, "image/png")
+            return self.send_bytes(data, "image/jpeg" if q else "image/png")
         return self.send_json({"ok": False, "reply": "Nahi mila."}, 404)
 
     def do_POST(self):
@@ -2207,10 +2464,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True, "reply": "Screen reading " +
                                    ("ON ho gayi, hamesha padhta rahega." if CONFIG["screen_reader"] else "band kar di.")})
         if parsed.path == "/api/settings":
-            # API key sirf laptop se (localhost) lagegi, key kabhi wapas nahi bhejte
-            if not self.is_local():
-                return self.send_json({"ok": False, "reply":
-                    "Settings sirf laptop par khule Gabbar page se badlegi, suraksha ke liye."}, 403)
+            # Pairing token ke saath phone se bhi key/model save hoga
+            # (authorized() upar token check kar chuka hai; bina token 401).
+            # Key kabhi response me wapas nahi bhejte.
             changed = []
             if "gemini_api_key" in body:
                 CONFIG["gemini_api_key"] = str(body.get("gemini_api_key") or "").strip()
@@ -2226,8 +2482,10 @@ class Handler(BaseHTTPRequestHandler):
                 CONFIG["screen_reader"] = bool(body["screen_reader"])
                 changed.append("Screen reading " + ("ON" if CONFIG["screen_reader"] else "band"))
             save_config(CONFIG)
+            _STATUS_CACHE["data"] = None
             return self.send_json({"ok": True, "ai_connected": bool(CONFIG.get("gemini_api_key")),
-                                   "reply": "Settings save ho gayi. " + " · ".join(changed)})
+                                   "ai_model": CONFIG.get("gemini_model", ""),
+                                   "reply": "Settings saved. " + " · ".join(changed)})
         if parsed.path == "/api/memory":
             act = str(body.get("action", "add"))
             text = str(body.get("text", ""))
@@ -2238,6 +2496,40 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 ok, msg = memory_add(text)
             return self.send_json({"ok": ok, "reply": msg, "memory": load_memory()})
+        if parsed.path == "/api/clipboard":
+            text = str(body.get("text", ""))
+            if IS_WINDOWS:
+                ok, msg = ps(f"Set-Clipboard -Value {ps_quote(text)}", timeout=10)
+            else:
+                ok, msg = True, ""
+            return self.send_json({"ok": ok, "reply": "Clipboard updated." if ok else msg})
+        if parsed.path == "/api/apps":
+            app = str(body.get("app", "")).strip()
+            if not app:
+                return self.send_json({"ok": False, "reply": "App name is empty."})
+            return self.send_json(run_actions([("open_app", app, {})]))
+        if parsed.path == "/api/media":
+            return self.send_json(run_actions([("media", str(body.get("value", "play")), {})]))
+        if parsed.path == "/api/routines":
+            act = str(body.get("action", "save"))
+            name = str(body.get("name", "")).strip()
+            routines = load_routines()
+            if act == "run":
+                return self.send_json(run_routine(name))
+            if not name:
+                return self.send_json({"ok": False, "reply": "Routine name is empty."})
+            if act == "delete":
+                routines.pop(name, None)
+                save_routines(routines)
+                return self.send_json({"ok": True, "reply": f"Routine '{name}' deleted.",
+                                       "routines": routines})
+            commands = [str(c).strip() for c in (body.get("commands") or []) if str(c).strip()]
+            if not commands:
+                return self.send_json({"ok": False, "reply": "Add at least one command."})
+            routines[name] = commands[:20]
+            save_routines(routines)
+            return self.send_json({"ok": True, "reply": f"Routine '{name}' saved.",
+                                   "routines": routines})
         if parsed.path == "/api/confirm":
             pid = str(body.get("pending_id", ""))
             with PENDING_LOCK:
@@ -2248,8 +2540,14 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({"ok": False, "reply": "Nahi mila."}, 404)
 
 
+class GabbarServer(ThreadingHTTPServer):
+    daemon_threads = True        # lambe AI call par bhi status/screen chalte rahen
+    request_queue_size = 64
+    allow_reuse_address = True
+
+
 def main():
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    server = GabbarServer(("0.0.0.0", PORT), Handler)
     print(f"{APP_NAME} v{VERSION} chal raha hai")
     print(f"Laptop par:  http://127.0.0.1:{PORT}")
     st = system_status()
