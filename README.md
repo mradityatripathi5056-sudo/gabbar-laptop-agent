@@ -1,4 +1,11 @@
-# Gabbar Laptop Agent v3.1 — AI Agent 🐈‍⬛
+# Gabbar Laptop Agent v3.2 — AI Agent 🐈‍⬛
+
+**v3.2 me speed + AI fix:** phone baar-baar disconnect/lag ka ilaaj
+(keep-alive, status cache, JPEG screen `?q=55&w=960`), AI model 404 par
+khud dusra model try karke save kar leta hai, `/api/models` se key ke
+models list, phone app se pairing token ke saath API key/model save,
+aur naye endpoints: clipboard, system stats, apps list/launch, media,
+routines (macro), command history.
 
 **v3.1 me dimaag fix:** AI key lagi ho to complex/natural baat pehle AI
 planner ko jati hai (local parser sirf exact simple kaam leta hai), planner ko
