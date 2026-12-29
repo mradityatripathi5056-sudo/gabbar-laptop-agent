@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 APP_NAME = "Gabbar Laptop Agent"
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 MEMORY_PATH = BASE_DIR / "gabbar_memory.json"  # user ki yaadein - ZIP/repo me kabhi nahi
@@ -941,6 +941,77 @@ def execute_action(action, value="", extra=None):
         q = urllib.parse.quote_plus(value)
         return execute_action("open_url", f"https://www.youtube.com/results?search_query={q}")
 
+    if a == "google_search":
+        q = urllib.parse.quote_plus(value)
+        return execute_action("open_url", f"https://www.google.com/search?q={q}")
+
+    if a == "click_at_pct":
+        # value "x,y" percent me, jaise "32,38"
+        try:
+            xs, ys = str(value).replace(" ", "").split(",")[:2]
+            x_pct, y_pct = float(xs), float(ys)
+        except Exception:
+            x_pct = float(extra.get("x_pct", 50)); y_pct = float(extra.get("y_pct", 50))
+        return execute_action("click_at", "", {"x_pct": x_pct, "y_pct": y_pct})
+
+    if a == "youtube_play":
+        query = value.strip()
+        if not query:
+            return False, "Kaunsa gaana/video chalau? Naam bolo."
+        ok, msg = execute_action("youtube_search", query)
+        if not ok:
+            return ok, msg
+        if not IS_WINDOWS:
+            return True, f"YouTube par '{query}' search khul gaya."
+        time.sleep(3.5)  # results load hone do
+        clicked = ""
+        try:
+            state = refresh_screen_state(with_ocr=True)
+            qwords = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) > 2]
+            skip = ("youtube", "home", "shorts", "subscriptions", "library", "history",
+                    "sign in", "search", "voice", "create", "notifications", "menu",
+                    "filters", "all", "videos", "channels", "playlists")
+            cands = []
+            for e in state.get("elements", []):
+                name = str(e.get("name", "")).strip()
+                low_n = name.lower()
+                if len(name) < 12 or any(low_n == k or low_n.startswith(k + " ") for k in skip):
+                    continue
+                if e.get("y", 0) < 90 or e.get("w", 0) < 60:
+                    continue
+                score = sum(2 for w in qwords if w in low_n)
+                if e.get("type") in ("Hyperlink", "Text", "ListItem"):
+                    score += 1
+                cands.append((score, e.get("y", 9999), e))
+            cands.sort(key=lambda c: (-c[0], c[1]))
+            if cands and cands[0][0] > 0:
+                e = cands[0][2]
+                mouse_move(x=e["x"] + min(e["w"] // 2, 220), y=e["y"] + e["h"] // 2)
+                time.sleep(0.15); mouse_click()
+                clicked = str(e["name"])[:90]
+            if not clicked and qwords:
+                for w in state.get("ocr_words", []):
+                    if qwords[0] in str(w.get("text", "")).lower() and w.get("y", 0) > 120:
+                        mouse_move(x=w["x"] + w["w"] // 2, y=w["y"] + w["h"] // 2)
+                        time.sleep(0.15); mouse_click()
+                        clicked = query
+                        break
+        except Exception:
+            pass
+        if not clicked:
+            # Fallback: desktop YouTube results ka pehla video aam taur par yahi hota hai
+            execute_action("click_at", "", {"x_pct": 34, "y_pct": 38})
+            clicked = query
+        time.sleep(2.5)
+        try:
+            state = refresh_screen_state(with_ocr=False)
+            win = state.get("window", "")
+        except Exception:
+            win = ""
+        if win:
+            return True, f"🎵 YouTube par '{clicked}' chala diya. Screen par ab: {win}"
+        return True, f"🎵 YouTube par '{query}' ka pehla result chala diya."
+
     if a == "open_folder":
         path = FOLDERS.get(value.strip().lower())
         if path is None:
@@ -1189,8 +1260,48 @@ def parse_command(text):
     """Hindi/English command ko actions me todo. Return list of (action, value, extra) ya None."""
     raw = text.strip()
     t = raw.lower().strip(" .!?")
+    # Typo samjho: pla/plau/ply = play, chalao ke aam roop
+    t = re.sub(r"\b(pla|plau|ply|playy)\b", "play", t)
     if not t:
         return []
+
+    def clean_query(q):
+        q = q.strip(" .!?\"'-")
+        q = re.sub(r"\b(screen\s*(p|par|pe)|karo|kar do|kar|please|bhai|yaar|zara)\b", " ", q)
+        q = re.sub(r"\s+", " ", q).strip(" .!?")
+        return q
+
+    # YouTube poora kaam ek saath: "open youtube and play kalyani song",
+    # "youtube par kalyani chalao", "kalyani song youtube pe lagao"
+    if "youtube" in t and not any(w in t for w in ("fullscreen", "full screen", "captions", "subtitle")):
+        play_words = ("play", "chalao", "chala do", "lagao", "laga do", "sunao", "suna do")
+        search_words = ("search", "dhundo", "dhundho", "find")
+        verb = None
+        for v in play_words + search_words:
+            if v in t:
+                verb = v
+                break
+        if verb:
+            q = t
+            q = re.sub(r"\b(open|kholo|khol do|start)\b", " ", q)
+            q = q.replace("youtube", " ")
+            for v in play_words + search_words:
+                q = q.replace(v, " ")
+            q = re.sub(r"\b(and|aur|phir|par|pe|mein|me|on|the)\b", " ", q)
+            q = clean_query(q)
+            if q:
+                action = "youtube_play" if verb in play_words else "youtube_search"
+                return [(action, q, {})]
+        if any(w in t for w in ("kholo", "open", "chalao")) and len(t.split()) <= 4:
+            return [("open_url", "https://www.youtube.com", {})]
+
+    # Google search: "kalyani song search karo", "search karo kalyani", "google par X"
+    if "search" in t or "google" in t:
+        q = t
+        q = re.sub(r"\b(google|search|karo|kar do|kar|par|pe|mein|me|on)\b", " ", q)
+        q = clean_query(q)
+        if q and "youtube" not in t:
+            return [("google_search", q, {})]
 
     # Kai kaam ek saath: "chrome kholo aur volume badhao"
     parts = re.split(r"\s+(?:aur|phir|then|and)\s+|;", t)
@@ -1241,7 +1352,7 @@ def parse_command(text):
         return one("volume", "mute")
     if re.search(r"\b(brightness|roshni)\b", t):
         return one("brightness", t)
-    if re.search(r"\b(play|pause|gaana band|gana band|music band)\b", t):
+    if re.search(r"\b(play|pause|gaana band|gana band|music band)\b", t) and len(t.split()) <= 4:
         return one("media", "play")
     if "next" in t and any(w in t for w in ("gaana", "gana", "song", "track")):
         return one("media", "next")
@@ -1260,7 +1371,7 @@ def parse_command(text):
         return one("youtube_search", query)
     m = re.search(r"(?:google\s*(?:par|pe)?\s*)?search\s*(?:karo)?\s+(.+)", t)
     if m:
-        return one("web_search", m.group(1).strip())
+        return one("google_search", clean_query(m.group(1)))
 
     # Website
     m = re.search(r"(https?://\S+|www\.\S+|\S+\.(?:com|in|org|net|io|co)\b)", t)
@@ -1379,12 +1490,53 @@ def parse_command(text):
 ALLOWED_ACTIONS = {
     "status", "lock", "wake", "shutdown", "restart", "sleep", "hibernate",
     "open_app", "close_app", "open_url", "web_search", "youtube_search",
+    "youtube_play", "google_search", "click_at_pct", "click_at",
     "open_folder", "open_path", "search_files", "list_folder", "type_text",
     "press_key", "click", "click_named", "screen_read", "volume", "media",
     "brightness", "screenshot", "clipboard_get", "clipboard_set", "speak",
     "create_folder", "create_note", "download_url", "install_app",
     "install_tailscale", "processes", "open_settings_page", "wait", "skills_list",
 }
+
+IRIS_TRAINING = (
+    "TRAINING (Iris/Nova style, hamesha yaad rakho):\n"
+    "1. User Roman Hindi/Hinglish/English mix me bolta hai, typo bhi hote hain: "
+    "pla=play, chalao/lagao/sunao=play karo, karo/kar do=do it, kholo=open, "
+    "band karo=close, dhundo=search. Matlab samjho, shabd mat pakdo.\n"
+    "2. Poora kaam karo, aadha nahi. 'Open youtube and play X' ka matlab sirf "
+    "YouTube kholna nahi hai - X chalana hai. Har hisse ka action plan me ho.\n"
+    "3. Pehle screen summary dekho: jo app/page pehle se khula hai use dobara "
+    "mat kholo, wahi se aage badho. Button ka naam screen se lo, guess mat karo.\n"
+    "4. Bade kaam ko chhote steps me todo, har step ke baad wait/screen_read se "
+    "verify karo. Ek tareeka fail ho to dusra tareeka plan me rakho.\n"
+    "5. Query saaf rakho: 'screen p/par', 'karo', 'bhai' jaise filler search me "
+    "kabhi mat daalo. Asli naam/gaana/topic hi query hai.\n"
+    "6. Reply me saaf batao kya kiya, jhoothi success mat bolo.\n"
+    "Examples:\n"
+    "User: Open youtube and pla Kalyani song -> "
+    '{"reply":"Kalyani song chala raha hoon bhai 🎵","actions":'
+    '[{"action":"youtube_play","value":"Kalyani song"}]}\n'
+    "User: Kalyani song search Karo screen p -> "
+    '{"reply":"Google par Kalyani song dhundh raha hoon","actions":'
+    '[{"action":"google_search","value":"Kalyani song"}]}\n'
+    "User: youtube par lofi beats lagao -> "
+    '{"reply":"Lofi beats laga diye","actions":'
+    '[{"action":"youtube_play","value":"lofi beats"}]}\n'
+    "User: whatsapp kholo aur Rahul ko likho kal aa raha hoon -> "
+    '{"reply":"WhatsApp khol kar Rahul ko message likh raha hoon","actions":'
+    '[{"action":"open_url","value":"https://web.whatsapp.com"},'
+    '{"action":"wait","value":"3"},{"action":"click_named","value":"Rahul"},'
+    '{"action":"wait","value":"1"},'
+    '{"action":"type_text","value":"kal aa raha hoon"}]}\n'
+    "User: downloads me report wali file dhundo -> "
+    '{"reply":"Report wali file dhundh raha hoon","actions":'
+    '[{"action":"search_files","value":"report"}]}\n'
+    "User: chrome me naya tab kholo aur weather search karo -> "
+    '{"reply":"Naya tab khol kar weather dekh raha hoon","actions":'
+    '[{"action":"open_app","value":"chrome"},{"action":"wait","value":"1.2"},'
+    '{"action":"press_key","value":"ctrl+t"},'
+    '{"action":"google_search","value":"weather today"}]}\n'
+)
 
 AI_PERSONA = (
     "Tu Gabbar hai - user ka apna AI dost aur laptop agent, bilkul Iris/Nova jaisa. "
@@ -1419,7 +1571,7 @@ def ai_plan(text):
     skills = "; ".join(f"{c['app']}: {', '.join(c['tasks'][:8])}" for c in skills_catalog())
     memories = load_memory()
     prompt = (
-        AI_PERSONA + "\n"
+        AI_PERSONA + "\n" + IRIS_TRAINING + "\n"
         "User ki baat ko JSON me badlo, sirf JSON, koi markdown nahi. Format: "
         '{"reply":"chhota Hinglish jawab","actions":[{"action":"...","value":"..."}]}\n'
         "Max 8 actions, sabse kam steps me kaam karo. Sirf baat/sawaal ho to actions=[] "
@@ -1429,7 +1581,12 @@ def ai_plan(text):
         "click_named value=screen par dikhne wale button ka naam, screen_read=screen padho, "
         "type_text value=likhne wala text, press_key value=ctrl+t / enter / alt+f4 jaise, "
         "volume value=up/down/mute/0-100, media value=play/next/prev, "
-        "open_settings_page value=wifi/bluetooth/display/sound/update, wait value=seconds.\n"
+        "open_settings_page value=wifi/bluetooth/display/sound/update, wait value=seconds, "
+        "youtube_play value=gaane/video ka naam (search karke pehla result khud chalata hai - "
+        "song/video chalane ke liye hamesha yahi use karo, sirf youtube_search nahi), "
+        "youtube_search value=query (sirf results dikhane hon tab), "
+        "google_search value=query, open_url value=poora URL, "
+        "click_at_pct value='x,y' percent me jab naam wala button na mile.\n"
         f"App skills (shortcut playbooks): {skills}\n"
         f"User ke baare me yaad hai: {'; '.join(memories) if memories else '(abhi kuch nahi)'}\n"
         f"Abhi ki screen:\n{screen_summary()}\n"
@@ -1444,7 +1601,13 @@ def ai_plan(text):
         for a in (plan.get("actions") or [])[:8]:
             name = str(a.get("action", "")).strip().lower()
             if name in ALLOWED_ACTIONS:
-                actions.append((name, str(a.get("value", "")), {}))
+                val = str(a.get("value", ""))
+                extra = {}
+                if name in ("click_at_pct", "click_at"):
+                    m = re.match(r"\s*(\d+(?:\.\d+)?)\s*[, ]\s*(\d+(?:\.\d+)?)", val)
+                    if m:
+                        extra = {"x_pct": float(m.group(1)), "y_pct": float(m.group(2))}
+                actions.append((name, val, extra))
         return str(plan.get("reply", "")), actions
     except Exception as e:
         return f"AI brain se jawab nahi aaya ({e}). Local engine chal raha hai, basic commands bolo.", []
@@ -1524,7 +1687,48 @@ def handle_command(text):
             if not ai_actions:
                 return done({"ok": True, "reply": reply or "Bol bhai, kya karna hai?", "ai": True})
 
-    # Pehle local engine (tez, bina API), phir AI brain multi-step plan
+    # AI-first routing: complex/natural/compound baat pehle AI dimaag ko,
+    # local parser sirf exact simple kaam le (code word, volume, lock...)
+    def is_complex(s):
+        if CHAT_RE.search(s):
+            return True
+        if re.search(r"\b(and|aur|phir|then)\b", s) and len(s.split()) >= 4:
+            return True
+        if re.search(r"\b(search|play|pla|chalao|lagao|sunao|dhundo|bhejo|message)\b", s) \
+                and len(s.split()) >= 3:
+            return True
+        if re.search(r"\b(kya|kaise|kyun|kab|kaun|kahan|kitna|batao|samjhao)\b", s):
+            return True
+        return len(s.split()) > 7
+
+    def run_ai_plan():
+        plan = ai_plan(raw)
+        if plan is None:
+            return None
+        reply, ai_actions = plan
+        if not ai_actions:
+            if reply.startswith("AI brain se jawab nahi"):
+                return None  # AI fail, local engine try karo
+            return done({"ok": True, "reply": reply or "Samajh gaya bhai.", "ai": True})
+        result = run_actions(ai_actions)
+        result["ai"] = True
+        if reply and not result.get("needs_confirmation"):
+            result["reply"] = reply + "\n" + result["reply"]
+            if IS_WINDOWS and CONFIG.get("screen_reader", True):
+                try:
+                    time.sleep(0.6)
+                    state = refresh_screen_state(with_ocr=False)
+                    if state.get("window"):
+                        result["reply"] += f"\n👁️ Verify: screen par ab '{state['window']}' hai."
+                        result["verified_window"] = state["window"]
+                except Exception:
+                    pass
+        return done(result)
+
+    if has_ai and is_complex(low):
+        ai_result = run_ai_plan()
+        if ai_result is not None:
+            return ai_result
     actions = parse_command(raw)
     if actions:
         return done(run_actions(actions))
