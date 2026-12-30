@@ -45,6 +45,12 @@ class BubbleService : Service() {
         val view = Button(this).apply {
             text = "G"
             textSize = 22f
+            minWidth = 0
+            minHeight = 0
+            minimumWidth = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
+            includeFontPadding = false
             isAllCaps = false
             setTextColor(Color.BLACK)
             background = GradientDrawable().apply {
