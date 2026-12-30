@@ -51,3 +51,22 @@ Badalna hai to app ke home screen par **Change PIN** dabao
 - Host phone par sharing band karne ke liye app me **Stop Sharing** ya
   notification me **Stop** dabao.
 - Audio nahi hai, sirf camera + screen video hai.
+
+## Web version (no install)
+
+Camera-only sharing bina koi app install kiye, browser se:
+
+**https://mradityatripathi5056-sudo.github.io/gabbar-laptop-agent/device-sync/**
+
+1. **Host phone** (jiska camera dekhna hai): link kholo → **Share Camera** →
+   **Start Sharing** → camera **Allow** karo. 6-character code dikhega.
+   Page khula rakho, screen on rakho.
+2. **Viewer phone/laptop**: wahi link kholo → **Watch** → code daalo →
+   **Connect**. Ya host se **Copy Watch Link** lekar seedha wahi link kholo.
+3. Multiple viewers ek saath connect ho sakte hain. Host par **Switch Camera**,
+   **Torch** (agar phone support kare) aur **Stop Sharing** hai.
+
+Limits: sirf camera (mobile browser me screen share nahi hota), page band
+karte hi sharing band, black screen/background mode nahi. Connection dono
+networks par depend karta hai — kuch mobile networks par connect fail ho
+sakta hai. Screen + background ke liye Device Sync app hi use karo.

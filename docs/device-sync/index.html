@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Device Sync Camera</title>
+<meta name="description" content="Share this phone's camera live with your other phone or laptop. No app install needed.">
+<style>
+  :root{
+    --bg:#0a0c10; --card:#14181f; --card2:#1b202a; --line:#262d3a;
+    --text:#f2f5f9; --muted:#9aa7b8; --accent:#3b82f6; --accent2:#2563eb;
+    --green:#22c55e; --red:#ef4444; --amber:#f59e0b; --radius:18px;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,Arial,sans-serif}
+  body{min-height:100dvh;display:flex;flex-direction:column;align-items:center;
+    padding:20px 16px calc(24px + env(safe-area-inset-bottom))}
+  .wrap{width:100%;max-width:520px}
+  header{text-align:center;margin:10px 0 18px}
+  .logo{width:58px;height:58px;margin:0 auto 10px;border-radius:16px;
+    background:linear-gradient(145deg,#1e293b,#0f172a);border:1px solid var(--line);
+    display:flex;align-items:center;justify-content:center;font-size:28px}
+  h1{font-size:26px;margin:0;letter-spacing:.2px}
+  .sub{color:var(--muted);font-size:14px;margin-top:5px}
+  .tabs{display:flex;background:var(--card);border:1px solid var(--line);
+    border-radius:14px;padding:4px;gap:4px;margin-bottom:16px}
+  .tabs button{flex:1;padding:12px;border:0;border-radius:10px;background:transparent;
+    color:var(--muted);font-size:15px;font-weight:600;cursor:pointer}
+  .tabs button.active{background:var(--accent2);color:#fff}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    padding:18px;margin-bottom:14px}
+  .hidden{display:none !important}
+  .btn{display:block;width:100%;padding:15px;border:0;border-radius:13px;cursor:pointer;
+    font-size:16px;font-weight:700;background:var(--accent2);color:#fff}
+  .btn:active{transform:scale(.99)}
+  .btn:disabled{opacity:.45;cursor:default}
+  .btn.secondary{background:var(--card2);color:var(--text);border:1px solid var(--line)}
+  .btn.danger{background:var(--red)}
+  .btnrow{display:flex;gap:10px;margin-top:10px}
+  .btnrow .btn{flex:1;padding:13px;font-size:14px}
+  .note{color:var(--muted);font-size:13px;line-height:1.55;margin:12px 2px 0}
+  .note b{color:var(--text)}
+  .status{display:flex;align-items:center;gap:9px;font-size:14px;font-weight:600;margin-bottom:12px}
+  .dot{width:11px;height:11px;border-radius:50%;background:#64748b;flex:none}
+  .dot.live{background:var(--green);box-shadow:0 0 0 4px rgba(34,197,94,.18);animation:pulse 1.6s infinite}
+  .dot.wait{background:var(--amber)}
+  @keyframes pulse{50%{box-shadow:0 0 0 7px rgba(34,197,94,.05)}}
+  video{width:100%;border-radius:14px;background:#000;display:block;aspect-ratio:4/3;object-fit:cover}
+  video.mirror{transform:scaleX(-1)}
+  .code{font-size:44px;font-weight:800;letter-spacing:8px;text-align:center;
+    padding:16px 6px 6px;font-variant-numeric:tabular-nums}
+  .codelabel{text-align:center;color:var(--muted);font-size:13px;margin-bottom:12px}
+  input[type=text]{width:100%;padding:15px;border-radius:13px;border:1px solid var(--line);
+    background:var(--card2);color:var(--text);font-size:22px;font-weight:700;
+    letter-spacing:6px;text-align:center;text-transform:uppercase;outline:none;margin-bottom:12px}
+  input[type=text]:focus{border-color:var(--accent)}
+  .msg{border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.5;margin-top:12px;display:none}
+  .msg.err{display:block;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.4);color:#fecaca}
+  .msg.ok{display:block;background:rgba(34,197,94,.1);border:1px solid rgba(34,197,94,.35);color:#bbf7d0}
+  .viewers{color:var(--muted);font-size:14px;text-align:center;margin-top:10px}
+  .viewers b{color:var(--text)}
+  #watchStage{position:relative}
+  #remoteVideo{aspect-ratio:auto;max-height:72dvh;object-fit:contain}
+  .rot90{transform:rotate(90deg)} .rot180{transform:rotate(180deg)} .rot270{transform:rotate(270deg)}
+  footer{color:#64748b;font-size:12px;text-align:center;line-height:1.6;margin-top:6px;padding:0 8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">📷</div>
+    <h1>Device Sync Camera</h1>
+    <div class="sub">Live camera sharing — no app install needed</div>
+  </header>
+
+  <div class="tabs">
+    <button id="tabShare" class="active" type="button">Share Camera</button>
+    <button id="tabWatch" type="button">Watch</button>
+  </div>
+
+  <!-- HOST -->
+  <section id="sharePanel">
+    <div class="card" id="shareStartCard">
+      <button class="btn" id="startBtn" type="button">Start Sharing</button>
+      <p class="note">Tap <b>Start Sharing</b> and allow camera access. You will get a
+      <b>6-character code</b> — open this same page on your other phone or laptop,
+      go to <b>Watch</b>, and enter the code. Multiple viewers can watch at the same time.</p>
+      <p class="note">⚠️ Keep this page open while sharing. Camera only — screen sharing
+      is not available in a mobile browser, and sharing stops if you close this page.</p>
+      <div class="msg" id="shareMsg"></div>
+    </div>
+
+    <div class="card hidden" id="shareLiveCard">
+      <div class="status"><span class="dot live"></span><span>Sharing live</span></div>
+      <video id="localVideo" autoplay playsinline muted></video>
+      <div class="code" id="shareCode">------</div>
+      <div class="codelabel">Enter this code on the watching device</div>
+      <button class="btn secondary" id="copyBtn" type="button">Copy Watch Link</button>
+      <div class="viewers">Viewers connected: <b id="viewerCount">0</b></div>
+      <div class="btnrow">
+        <button class="btn secondary" id="switchBtn" type="button">Switch Camera</button>
+        <button class="btn secondary hidden" id="torchBtn" type="button">Torch</button>
+      </div>
+      <div class="btnrow">
+        <button class="btn danger" id="stopBtn" type="button">Stop Sharing</button>
+      </div>
+      <p class="note">Keep this page open and the screen on. Anyone with the code can watch,
+      so share it only with your own devices.</p>
+      <div class="msg" id="liveMsg"></div>
+    </div>
+  </section>
+
+  <!-- VIEWER -->
+  <section id="watchPanel" class="hidden">
+    <div class="card" id="watchStartCard">
+      <input type="text" id="codeInput" maxlength="6" placeholder="CODE" autocomplete="off"
+             autocapitalize="characters" spellcheck="false" inputmode="text">
+      <button class="btn" id="connectBtn" type="button">Connect</button>
+      <p class="note">Enter the <b>6-character code</b> shown on the sharing phone.
+      The sharing phone must keep its page open.</p>
+      <div class="msg" id="watchMsg"></div>
+    </div>
+
+    <div class="card hidden" id="watchLiveCard">
+      <div class="status"><span class="dot wait" id="watchDot"></span><span id="watchStatus">Connecting…</span></div>
+      <div id="watchStage"><video id="remoteVideo" autoplay playsinline></video></div>
+      <div class="btnrow">
+        <button class="btn secondary" id="fsBtn" type="button">Fullscreen</button>
+        <button class="btn secondary" id="rotateBtn" type="button">Rotate</button>
+      </div>
+      <div class="btnrow">
+        <button class="btn danger" id="disconnectBtn" type="button">Disconnect</button>
+      </div>
+      <div class="msg" id="watchLiveMsg"></div>
+    </div>
+  </section>
+
+  <footer>Camera sharing runs phone-to-phone (WebRTC). Connection quality depends on
+  both networks; on some mobile networks it may fail to connect — try again or use Wi-Fi.
+  For screen sharing and background mode, use the Device Sync app.</footer>
+</div>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+(function(){
+  "use strict";
+  var $ = function(id){ return document.getElementById(id); };
+  var ICE = { iceServers: [
+    { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
+    { urls: ["turn:openrelay.metered.ca:80", "turn:openrelay.metered.ca:443",
+             "turns:openrelay.metered.ca:443"],
+      username: "openrelayproject", credential: "openrelayproject" }
+  ]};
+  var PREFIX = "devicesync-";
+
+  function showMsg(el, text, kind){
+    el.textContent = text || "";
+    el.className = "msg" + (text ? " " + (kind || "err") : "");
+  }
+  function supported(){
+    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.RTCPeerConnection);
+  }
+
+  /* ---------- tabs ---------- */
+  function setTab(watch){
+    $("tabShare").classList.toggle("active", !watch);
+    $("tabWatch").classList.toggle("active", watch);
+    $("sharePanel").classList.toggle("hidden", watch);
+    $("watchPanel").classList.toggle("hidden", !watch);
+  }
+  $("tabShare").onclick = function(){ setTab(false); };
+  $("tabWatch").onclick = function(){ setTab(true); };
+
+  var params = new URLSearchParams(location.search);
+  var watchCode = (params.get("watch") || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0,6);
+  if (watchCode){ $("codeInput").value = watchCode; setTab(true); }
+
+  /* ================= HOST ================= */
+  var hostPeer = null, hostStream = null, facing = "environment";
+  var hostCalls = {};       // viewerPeerId -> MediaConnection
+  var wakeLock = null, torchOn = false;
+
+  function makeCode(){
+    var chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", s = "";
+    for (var i = 0; i < 6; i++) s += chars[Math.floor(Math.random() * chars.length)];
+    return s;
+  }
+  function updateViewerCount(){
+    $("viewerCount").textContent = Object.keys(hostCalls).length;
+  }
+  function requestWakeLock(){
+    if ("wakeLock" in navigator){
+      navigator.wakeLock.request("screen").then(function(w){ wakeLock = w; }).catch(function(){});
+    }
+  }
+  document.addEventListener("visibilitychange", function(){
+    if (document.visibilityState === "visible" && hostStream) requestWakeLock();
+  });
+
+  function cameraConstraints(){
+    return { video: { facingMode: { ideal: facing },
+                      width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false };
+  }
+  function refreshTorchButton(){
+    var track = hostStream && hostStream.getVideoTracks()[0];
+    var caps = track && track.getCapabilities ? track.getCapabilities() : {};
+    $("torchBtn").classList.toggle("hidden", !caps.torch);
+  }
+  function attachLocalPreview(){
+    var v = $("localVideo");
+    v.srcObject = hostStream;
+    v.classList.toggle("mirror", facing === "user");
+    v.play().catch(function(){});
+  }
+
+  function startHostPeer(code, attempt){
+    hostPeer = new Peer(PREFIX + code, { config: ICE });
+    hostPeer.on("open", function(){
+      $("shareCode").textContent = code;
+      $("shareStartCard").classList.add("hidden");
+      $("shareLiveCard").classList.remove("hidden");
+      updateViewerCount();
+    });
+    hostPeer.on("connection", function(conn){
+      // Viewer asks to watch -> host calls back with the camera stream.
+      conn.on("open", function(){
+        if (!hostStream){ conn.close(); return; }
+        var call = hostPeer.call(conn.peer, hostStream);
+        if (!call) return;
+        hostCalls[conn.peer] = call;
+        updateViewerCount();
+        var drop = function(){
+          if (hostCalls[conn.peer] === call){ delete hostCalls[conn.peer]; updateViewerCount(); }
+        };
+        call.on("close", drop);
+        call.on("error", drop);
+        conn.on("close", function(){ try{ call.close(); }catch(e){} drop(); });
+      });
+    });
+    hostPeer.on("call", function(call){
+      // Direct call fallback: answer with camera stream.
+      if (hostStream){
+        call.answer(hostStream);
+        hostCalls[call.peer] = call;
+        updateViewerCount();
+        call.on("close", function(){ delete hostCalls[call.peer]; updateViewerCount(); });
+      } else { call.close(); }
+    });
+    hostPeer.on("error", function(err){
+      if (err.type === "unavailable-id" && attempt < 5){
+        try{ hostPeer.destroy(); }catch(e){}
+        startHostPeer(makeCode(), attempt + 1);
+      } else if (err.type !== "peer-unavailable"){
+        showMsg($("liveMsg"), "Connection problem (" + err.type + "). Viewers may need to reconnect.");
+      }
+    });
+    hostPeer.on("disconnected", function(){
+      if (hostPeer && !hostPeer.destroyed) hostPeer.reconnect();
+    });
+  }
+
+  $("startBtn").onclick = function(){
+    showMsg($("shareMsg"), "");
+    if (!supported() || typeof Peer === "undefined"){
+      showMsg($("shareMsg"), "This browser does not support camera sharing. Please use Chrome on Android.");
+      return;
+    }
+    $("startBtn").disabled = true;
+    $("startBtn").textContent = "Starting…";
+    navigator.mediaDevices.getUserMedia(cameraConstraints()).then(function(stream){
+      hostStream = stream;
+      attachLocalPreview();
+      refreshTorchButton();
+      requestWakeLock();
+      startHostPeer(makeCode(), 0);
+    }).catch(function(err){
+      showMsg($("shareMsg"),
+        err && err.name === "NotAllowedError"
+          ? "Camera permission was denied. Tap Start Sharing again and choose Allow."
+          : "Could not open the camera. Close other apps using the camera and try again.");
+    }).finally(function(){
+      $("startBtn").disabled = false;
+      $("startBtn").textContent = "Start Sharing";
+    });
+  };
+
+  $("copyBtn").onclick = function(){
+    var code = $("shareCode").textContent.trim();
+    var link = location.origin + location.pathname + "?watch=" + code;
+    var done = function(){ showMsg($("liveMsg"), "Watch link copied: " + link, "ok"); };
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(link).then(done).catch(function(){
+        showMsg($("liveMsg"), "Copy this link: " + link, "ok");
+      });
+    } else {
+      showMsg($("liveMsg"), "Copy this link: " + link, "ok");
+    }
+  };
+
+  $("switchBtn").onclick = function(){
+    if (!hostStream) return;
+    var next = facing === "environment" ? "user" : "environment";
+    var oldTrack = hostStream.getVideoTracks()[0];
+    facing = next;
+    navigator.mediaDevices.getUserMedia(cameraConstraints()).then(function(stream){
+      var newTrack = stream.getVideoTracks()[0];
+      Object.keys(hostCalls).forEach(function(id){
+        var pc = hostCalls[id].peerConnection;
+        if (!pc) return;
+        pc.getSenders().forEach(function(sender){
+          if (sender.track && sender.track.kind === "video"){
+            sender.replaceTrack(newTrack).catch(function(){});
+          }
+        });
+      });
+      hostStream.removeTrack(oldTrack);
+      hostStream.addTrack(newTrack);
+      oldTrack.stop();
+      torchOn = false;
+      attachLocalPreview();
+      refreshTorchButton();
+    }).catch(function(){
+      facing = next === "user" ? "environment" : "user";
+      showMsg($("liveMsg"), "Could not switch camera on this phone.");
+    });
+  };
+
+  $("torchBtn").onclick = function(){
+    var track = hostStream && hostStream.getVideoTracks()[0];
+    if (!track) return;
+    torchOn = !torchOn;
+    track.applyConstraints({ advanced: [{ torch: torchOn }] }).catch(function(){
+      torchOn = !torchOn;
+      showMsg($("liveMsg"), "Torch is not available on this camera.");
+    });
+  };
+
+  $("stopBtn").onclick = function(){
+    Object.keys(hostCalls).forEach(function(id){
+      try{ hostCalls[id].close(); }catch(e){}
+    });
+    hostCalls = {};
+    if (hostPeer){ try{ hostPeer.destroy(); }catch(e){} hostPeer = null; }
+    if (hostStream){
+      hostStream.getTracks().forEach(function(t){ t.stop(); });
+      hostStream = null;
+    }
+    if (wakeLock){ try{ wakeLock.release(); }catch(e){} wakeLock = null; }
+    $("localVideo").srcObject = null;
+    $("shareLiveCard").classList.add("hidden");
+    $("shareStartCard").classList.remove("hidden");
+    showMsg($("shareMsg"), "Sharing stopped.", "ok");
+  };
+
+  /* ================= VIEWER ================= */
+  var viewerPeer = null, viewerCall = null, viewerConn = null;
+  var rotation = 0, retryUsed = false, connectTimer = null;
+
+  function setWatchStatus(text, live){
+    $("watchStatus").textContent = text;
+    $("watchDot").className = "dot " + (live ? "live" : "wait");
+  }
+  function cleanupViewer(){
+    if (connectTimer){ clearTimeout(connectTimer); connectTimer = null; }
+    if (viewerCall){ try{ viewerCall.close(); }catch(e){} viewerCall = null; }
+    if (viewerConn){ try{ viewerConn.close(); }catch(e){} viewerConn = null; }
+    if (viewerPeer){ try{ viewerPeer.destroy(); }catch(e){} viewerPeer = null; }
+    $("remoteVideo").srcObject = null;
+  }
+  function viewerFailed(text){
+    cleanupViewer();
+    $("watchLiveCard").classList.add("hidden");
+    $("watchStartCard").classList.remove("hidden");
+    $("connectBtn").disabled = false;
+    $("connectBtn").textContent = "Connect";
+    showMsg($("watchMsg"), text);
+  }
+
+  function connectViewer(code){
+    cleanupViewer();
+    showMsg($("watchMsg"), "");
+    showMsg($("watchLiveMsg"), "");
+    $("watchStartCard").classList.add("hidden");
+    $("watchLiveCard").classList.remove("hidden");
+    setWatchStatus("Connecting…", false);
+
+    viewerPeer = new Peer({ config: ICE });
+
+    connectTimer = setTimeout(function(){
+      if (!retryUsed){
+        retryUsed = true;
+        setWatchStatus("Retrying…", false);
+        connectViewer(code);
+      } else {
+        viewerFailed("Could not connect. Check the code, make sure the sharing phone " +
+          "has this page open and is sharing, then try again. Some mobile networks block this connection.");
+      }
+    }, 18000);
+
+    viewerPeer.on("open", function(){
+      viewerConn = viewerPeer.connect(PREFIX + code, { reliable: true });
+      viewerConn.on("error", function(){});
+    });
+    viewerPeer.on("call", function(call){
+      viewerCall = call;
+      call.answer();  // viewer sends no media
+      call.on("stream", function(remote){
+        if (connectTimer){ clearTimeout(connectTimer); connectTimer = null; }
+        var v = $("remoteVideo");
+        v.srcObject = remote;
+        v.play().catch(function(){});
+        setWatchStatus("Live", true);
+      });
+      call.on("close", function(){
+        viewerFailed("Sharing ended or the connection dropped. Enter the code to connect again.");
+      });
+      call.on("error", function(){
+        viewerFailed("Connection failed. Please try again.");
+      });
+    });
+    viewerPeer.on("error", function(err){
+      if (err.type === "peer-unavailable"){
+        if (!retryUsed){
+          retryUsed = true;
+          setTimeout(function(){ connectViewer(code); }, 1200);
+        } else {
+          viewerFailed("Code not found. The sharing phone may be offline or sharing has stopped. " +
+            "Check the code and try again.");
+        }
+      } else if (err.type === "network" || err.type === "server-error" || err.type === "socket-error"){
+        viewerFailed("Network problem. Check your internet connection and try again.");
+      }
+    });
+  }
+
+  $("connectBtn").onclick = function(){
+    var code = $("codeInput").value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (code.length !== 6){
+      showMsg($("watchMsg"), "Enter the full 6-character code from the sharing phone.");
+      return;
+    }
+    if (typeof Peer === "undefined" || !window.RTCPeerConnection){
+      showMsg($("watchMsg"), "This browser does not support live video. Please use Chrome.");
+      return;
+    }
+    retryUsed = false;
+    $("connectBtn").disabled = true;
+    $("connectBtn").textContent = "Connecting…";
+    connectViewer(code);
+  };
+  $("codeInput").addEventListener("keydown", function(e){
+    if (e.key === "Enter") $("connectBtn").click();
+  });
+
+  $("disconnectBtn").onclick = function(){
+    cleanupViewer();
+    $("watchLiveCard").classList.add("hidden");
+    $("watchStartCard").classList.remove("hidden");
+    $("connectBtn").disabled = false;
+    $("connectBtn").textContent = "Connect";
+  };
+  $("fsBtn").onclick = function(){
+    var stage = $("watchStage");
+    if (document.fullscreenElement){ document.exitFullscreen(); }
+    else if (stage.requestFullscreen){ stage.requestFullscreen().catch(function(){}); }
+  };
+  $("rotateBtn").onclick = function(){
+    rotation = (rotation + 90) % 360;
+    $("remoteVideo").className = rotation ? "rot" + rotation : "";
+  };
+})();
+</script>
+</body>
+</html>
