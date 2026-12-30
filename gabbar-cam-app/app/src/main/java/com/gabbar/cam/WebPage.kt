@@ -8,7 +8,7 @@ object WebPage {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Gabbar Cam</title>
+<title>Device Sync</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: #0a0a0c; color: #f2f2f5; font-family: system-ui, sans-serif;
@@ -40,7 +40,7 @@ object WebPage {
 </head>
 <body>
 <header>
-  <h1>GABBAR <span>CAM</span></h1>
+  <h1>DEVICE <span>SYNC</span></h1>
   <div id="status">Not connected</div>
 </header>
 

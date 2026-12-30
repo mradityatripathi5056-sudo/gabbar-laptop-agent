@@ -96,7 +96,7 @@ class ShareService : Service() {
         }
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GabbarCam::sharing")
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DeviceSync::sharing")
         wakeLock?.acquire()
 
         FrameStore.sharing = true
@@ -358,7 +358,7 @@ class ShareService : Service() {
             }, screenHandler)
 
             virtualDisplay = projection.createVirtualDisplay(
-                "GabbarCamScreen",
+                "DeviceSyncScreen",
                 width, height, metrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 reader.surface, null, screenHandler
@@ -397,7 +397,7 @@ class ShareService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(
-                CHANNEL_ID, "Gabbar Cam sharing",
+                CHANNEL_ID, "Device Sync sharing",
                 NotificationManager.IMPORTANCE_LOW
             )
             nm.createNotificationChannel(channel)
@@ -416,7 +416,7 @@ class ShareService : Service() {
                    else "Camera is live for your viewers"
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("Gabbar Cam is sharing")
+            .setContentTitle("Device Sync is sharing camera/screen")
             .setContentText(text)
             .setContentIntent(openIntent)
             .setOngoing(true)

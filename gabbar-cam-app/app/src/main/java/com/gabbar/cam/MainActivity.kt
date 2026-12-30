@@ -43,7 +43,7 @@ import java.net.NetworkInterface
 import java.net.URL
 
 /**
- * Gabbar Cam - one app, two modes.
+ * Device Sync - one app, two modes.
  * "Share This Phone": this phone's camera + screen go live for viewers.
  * "Watch a Device": watch another phone by IP + PIN.
  * Sharing is always visible on the host (notification + camera indicator).
@@ -103,7 +103,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("gabbar_cam", Context.MODE_PRIVATE)
         ensurePin()
-        showHome()
+        showLock()
     }
 
     override fun onDestroy() {
@@ -118,7 +118,7 @@ class MainActivity : Activity() {
         when (screen) {
             "black" -> exitBlackScreen()
             "live" -> { stopViewer(); showViewerList() }
-            "host", "viewer" -> showHome()
+            "host", "viewer", "changepin" -> showHome()
             else -> super.onBackPressed()
         }
     }
@@ -143,6 +143,100 @@ class MainActivity : Activity() {
         toast("New PIN: $pin")
     }
 
+    // ================= APP LOCK =================
+
+    private fun pinHash(pin: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(pin.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun storedLockHash(): String {
+        val saved = prefs.getString("lock_pin_hash", "") ?: ""
+        // Default PIN is 0308 until the user changes it.
+        return if (saved.isNotEmpty()) saved else pinHash("0308")
+    }
+
+    private fun showLock() {
+        screen = "lock"
+        uiHandler.removeCallbacks(hostPoll)
+        val root = column()
+        root.gravity = Gravity.CENTER_HORIZONTAL
+        root.setPadding(dp(24), dp(64), dp(24), dp(24))
+
+        root.addView(label("DEVICE SYNC", 34f, TEXT, true).apply {
+            gravity = Gravity.CENTER
+        })
+        root.addView(label("Camera + Screen Share", 15f, MUTED, false).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, dp(48))
+        })
+
+        val pinInput = input("Enter PIN", true)
+        pinInput.inputType = InputType.TYPE_CLASS_NUMBER or
+            InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        pinInput.gravity = Gravity.CENTER
+        root.addView(pinInput, matchWrap(bottom = 12))
+
+        val error = label("", 14f, Color.parseColor("#FF6B6B"), false).apply {
+            gravity = Gravity.CENTER
+        }
+        root.addView(error, matchWrap(bottom = 12))
+
+        val unlockBtn = bigButton("Unlock", true)
+        unlockBtn.setOnClickListener {
+            val entered = pinInput.text.toString().trim()
+            if (entered.isNotEmpty() && pinHash(entered) == storedLockHash()) {
+                showHome()
+            } else {
+                error.text = "Wrong PIN"
+                pinInput.text.clear()
+            }
+        }
+        root.addView(unlockBtn, matchWrap(bottom = 16))
+        setContentView(root)
+    }
+
+    private fun showChangePin() {
+        screen = "changepin"
+        val root = column()
+        root.setPadding(dp(20), dp(20), dp(20), dp(20))
+        root.addView(topBar("Change PIN") { showHome() })
+
+        fun pinField(hint: String): EditText {
+            val field = input(hint, true)
+            field.inputType = InputType.TYPE_CLASS_NUMBER or
+                InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            return field
+        }
+        val oldInput = pinField("Old PIN")
+        val newInput = pinField("New PIN (min 4 digits)")
+        val confirmInput = pinField("Confirm new PIN")
+        root.addView(oldInput, matchWrap(top = 16, bottom = 10))
+        root.addView(newInput, matchWrap(bottom = 10))
+        root.addView(confirmInput, matchWrap(bottom = 14))
+
+        val saveBtn = bigButton("Save PIN", true)
+        saveBtn.setOnClickListener {
+            val old = oldInput.text.toString().trim()
+            val new = newInput.text.toString().trim()
+            val confirm = confirmInput.text.toString().trim()
+            when {
+                pinHash(old) != storedLockHash() -> toast("Old PIN is wrong")
+                new.length < 4 || !new.all { it.isDigit() } ->
+                    toast("New PIN must be at least 4 digits")
+                new != confirm -> toast("New PINs do not match")
+                else -> {
+                    prefs.edit().putString("lock_pin_hash", pinHash(new)).apply()
+                    toast("PIN changed")
+                    showHome()
+                }
+            }
+        }
+        root.addView(saveBtn, matchWrap(bottom = 12))
+        setContentView(root)
+    }
+
     // ================= HOME =================
 
     private fun showHome() {
@@ -152,7 +246,7 @@ class MainActivity : Activity() {
         root.gravity = Gravity.CENTER_HORIZONTAL
         root.setPadding(dp(24), dp(48), dp(24), dp(24))
 
-        root.addView(label("GABBAR CAM", 34f, TEXT, true).apply {
+        root.addView(label("DEVICE SYNC", 34f, TEXT, true).apply {
             gravity = Gravity.CENTER
         })
         root.addView(label("Camera + Screen Share", 15f, MUTED, false).apply {
@@ -168,6 +262,14 @@ class MainActivity : Activity() {
         watchBtn.setOnClickListener { showViewerList() }
         root.addView(watchBtn, matchWrap(bottom = 16))
 
+        val changePinBtn = bigButton("Change PIN", false)
+        changePinBtn.setOnClickListener { showChangePin() }
+        root.addView(changePinBtn, matchWrap(bottom = 16))
+
+        val lockBtn = bigButton("Lock", false)
+        lockBtn.setOnClickListener { showLock() }
+        root.addView(lockBtn, matchWrap(bottom = 16))
+
         if (FrameStore.sharing) {
             root.addView(label("● Sharing is ON", 14f, GREEN, true).apply {
                 gravity = Gravity.CENTER
@@ -178,7 +280,7 @@ class MainActivity : Activity() {
         val spacer = View(this)
         root.addView(spacer, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        root.addView(label("v1.0", 12f, MUTED, false).apply {
+        root.addView(label("v1.1", 12f, MUTED, false).apply {
             gravity = Gravity.CENTER
         })
         setContentView(root)
@@ -209,8 +311,14 @@ class MainActivity : Activity() {
                 15f, TEXT, false).apply { setPadding(0, dp(8), 0, 0) })
         } else {
             for ((ip, kind) in addresses) {
-                addrCard.addView(label("$ip:${FrameStore.PORT}   $kind",
+                addrCard.addView(label("$ip:${FrameStore.PORT}",
                     17f, TEXT, true).apply { setPadding(0, dp(8), 0, 0) })
+                addrCard.addView(label(kind, 13f, MUTED, false))
+            }
+            if (addresses.none { it.second.contains("Tailscale") }) {
+                addrCard.addView(label(
+                    "For anywhere access, install Tailscale and sign in",
+                    13f, MUTED, false).apply { setPadding(0, dp(10), 0, 0) })
             }
         }
         root.addView(addrCard, matchWrap(bottom = 12))
@@ -387,6 +495,9 @@ class MainActivity : Activity() {
         val root = column()
         root.setPadding(dp(20), dp(20), dp(20), dp(20))
         root.addView(topBar("Watch a Device") { showHome() })
+        root.addView(label(
+            "From anywhere, use the host's Tailscale (100.x) address",
+            13f, MUTED, false).apply { setPadding(0, dp(10), 0, 0) })
 
         val nameInput = input("Name (e.g. My Phone)", false)
         val ipInput = input("Host IP (e.g. 192.168.1.5)", false)
@@ -699,13 +810,13 @@ class MainActivity : Activity() {
         Thread({
             var saved = false
             try {
-                val name = "GabbarCam_${System.currentTimeMillis()}.jpg"
+                val name = "DeviceSync_${System.currentTimeMillis()}.jpg"
                 if (Build.VERSION.SDK_INT >= 29) {
                     val values = ContentValues().apply {
                         put(MediaStore.Images.Media.DISPLAY_NAME, name)
                         put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                         put(MediaStore.Images.Media.RELATIVE_PATH,
-                            Environment.DIRECTORY_PICTURES + "/GabbarCam")
+                            Environment.DIRECTORY_PICTURES + "/DeviceSync")
                     }
                     val uri: Uri? = contentResolver.insert(
                         MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
@@ -726,7 +837,7 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) { }
             runOnUiThread {
-                toast(if (saved) "Snapshot saved to Pictures/GabbarCam"
+                toast(if (saved) "Snapshot saved to Pictures/DeviceSync"
                       else "Snapshot failed")
             }
         }).apply { isDaemon = true }.start()
@@ -747,9 +858,9 @@ class MainActivity : Activity() {
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
                         val ip = addr.hostAddress ?: continue
                         val kind = when {
-                            ip.startsWith("100.") -> "Tailscale"
+                            ip.startsWith("100.") -> "Anywhere (Tailscale)"
                             ip.startsWith("192.168.") || ip.startsWith("10.") ||
-                                ip.startsWith("172.") -> "Wi-Fi"
+                                ip.startsWith("172.") -> "Same Wi-Fi"
                             else -> iface.displayName ?: ""
                         }
                         result.add(ip to kind)
@@ -757,8 +868,10 @@ class MainActivity : Activity() {
                 }
             }
         } catch (e: Exception) { }
-        // Wi-Fi first, then Tailscale.
-        return result.sortedBy { if (it.second == "Wi-Fi") 0 else 1 }
+        // Tailscale (anywhere) first, then same Wi-Fi.
+        return result.sortedBy {
+            if (it.second.contains("Tailscale")) 0 else 1
+        }
     }
 
     // ================= UI HELPERS =================
