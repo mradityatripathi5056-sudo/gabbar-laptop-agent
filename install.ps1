@@ -76,7 +76,7 @@ if ($localOk) {
 }
 
 $appFiles = @(
-    "GabbarAgent.py", "Gabbar_Logo.svg", "Gabbar.ico",
+    "GabbarAgent.py", "gabbar_brain.py", "gabbar_playbooks.json", "gabbar_ui.html", "Gabbar_Logo.svg", "Gabbar.ico",
     "README_Pehle_Ye_Padho.txt", "SKILLS.md", "install.ps1",
     "1_Install_Gabbar.bat", "2_Start_Gabbar.bat",
     "3_Stop_Gabbar.bat", "4_Uninstall_Gabbar.bat"
