@@ -27,6 +27,7 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -47,7 +48,7 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 
 /**
- * Gabbar phone app v4 EXTREME.
+ * Gabbar phone app v4.2 EXTREME.
  * Clean English UI. Tabs: Agent | Control | Apps | More.
  * Setup and Settings live inside More - no instruction paragraphs on screen.
  * Stable connection handling: slow polling with backoff, Offline only
@@ -83,6 +84,12 @@ class MainActivity : Activity() {
     private var micButton: Button? = null
     private var voiceStatus: TextView? = null
     private var screenView: ImageView? = null
+    private var screenErrorBox: LinearLayout? = null
+    private var screenErrorText: TextView? = null
+    private var screenFrameText: TextView? = null
+    private var lastFrameAt = 0L
+    private var screenFailCount = 0
+    private var screenDelayMs = 2000L
     private var appsGrid: GridLayout? = null
     private var appsStatus: TextView? = null
     private var systemCard: TextView? = null
@@ -525,7 +532,33 @@ class MainActivity : Activity() {
             contentDescription = "Laptop screen"
         }
         attachScreenTouch(screenView!!)
-        pane.addView(screenView, LinearLayout.LayoutParams(-1, 0, 3.2f))
+        val screenFrame = FrameLayout(this)
+        screenFrame.addView(screenView, FrameLayout.LayoutParams(-1, -1))
+        screenFrameText = label("Loading laptop screen...", 12f, muted).apply {
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setBackgroundColor(Color.argb(170, 0, 0, 0))
+        }
+        screenFrame.addView(screenFrameText, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+        screenErrorText = label("", 14f, textColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val retryBtn = accentButton("Retry").apply {
+            layoutParams = LinearLayout.LayoutParams(dp(92), dp(46))
+            setOnClickListener { fetchScreen(force = true) }
+        }
+        screenErrorBox = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setBackgroundColor(Color.argb(225, 20, 8, 8))
+            visibility = View.GONE
+            addView(screenErrorText)
+            addView(retryBtn)
+        }
+        screenFrame.addView(
+            screenErrorBox,
+            FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
+        )
+        pane.addView(screenFrame, LinearLayout.LayoutParams(-1, 0, 3.2f))
         pane.addView(spacer(6))
 
         val pad = TextView(this).apply {
@@ -718,35 +751,95 @@ class MainActivity : Activity() {
         override fun run() {
             if (!mainVisible || currentTab != 1 || !resumed) return
             fetchScreen()
-            handler.postDelayed(this, screenIntervalMs())
+            handler.postDelayed(this, maxOf(screenIntervalMs(), screenDelayMs))
         }
     }
 
     private fun scheduleScreen() {
         handler.removeCallbacks(screenRunnable)
-        handler.postDelayed(screenRunnable, screenIntervalMs())
+        handler.postDelayed(screenRunnable, 0)
     }
 
-    private fun fetchScreen() {
+    private fun fetchScreen(force: Boolean = false) {
         if (screenInFlight || baseUrl.isBlank()) return
         screenInFlight = true
         val quality = prefs.getInt(KEY_SCREEN_Q, 60).coerceIn(20, 95)
+        val forcePart = if (force) "&force=1" else ""
         thread {
             var bmp: android.graphics.Bitmap? = null
-            try {
-                val conn = URL("$baseUrl/api/screen?q=$quality").openConnection() as HttpURLConnection
-                conn.connectTimeout = 4000; conn.readTimeout = 6000
-                conn.setRequestProperty("X-Gabbar-Token", token)
-                if (conn.responseCode == 200) {
-                    bmp = BitmapFactory.decodeStream(conn.inputStream)
+            var error = ""
+            // JPEG first (fast), PNG fallback if JPEG capture/decode fails.
+            for (path in listOf(
+                "/api/screen?q=$quality&w=1100$forcePart",
+                "/api/screen?w=1100$forcePart"
+            )) {
+                try {
+                    val conn = URL("$baseUrl$path").openConnection() as HttpURLConnection
+                    conn.connectTimeout = 4000; conn.readTimeout = 9000
+                    conn.setRequestProperty("X-Gabbar-Token", token)
+                    val code = conn.responseCode
+                    val bytes = (if (code == 200) conn.inputStream else conn.errorStream)
+                        ?.readBytes() ?: ByteArray(0)
+                    conn.disconnect()
+                    if (code == 200) {
+                        bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (bmp != null) break
+                        error = "Laptop sent a screen image the phone could not read."
+                    } else {
+                        error = try {
+                            val json = JSONObject(String(bytes, Charsets.UTF_8))
+                            json.optString("screen_error").ifBlank {
+                                json.optString("reply")
+                            }
+                        } catch (_: Exception) { "" }
+                        if (error.isBlank()) {
+                            error = if (code == 401) {
+                                "Pairing code is wrong. Check Setup."
+                            } else {
+                                "Laptop could not capture the screen (HTTP $code). " +
+                                    "Keep it awake and unlocked."
+                            }
+                        }
+                        // A clear laptop-side reason (locked/display off) will
+                        // not change with PNG, so do not wait for a second try.
+                        if (code == 401 || code == 503) break
+                    }
+                } catch (e: Exception) {
+                    error = "Could not reach the laptop screen. Check Tailscale/Wi-Fi " +
+                        "and that the laptop is on."
                 }
-                conn.disconnect()
-            } catch (_: Exception) {
             }
             val result = bmp
+            val failReason = error
             runOnUiThread {
                 screenInFlight = false
-                if (result != null) screenView?.setImageBitmap(result)
+                if (result != null) {
+                    screenView?.setImageBitmap(result)
+                    lastFrameAt = System.currentTimeMillis()
+                    screenFailCount = 0
+                    screenDelayMs = screenIntervalMs()
+                    screenErrorBox?.visibility = View.GONE
+                    val time = SimpleDateFormat("HH:mm:ss", Locale.US)
+                        .format(Date(lastFrameAt))
+                    screenFrameText?.text = "Live · $time"
+                } else {
+                    screenFailCount++
+                    screenDelayMs = minOf(
+                        8000L, screenIntervalMs() * (screenFailCount + 1)
+                    )
+                    val last = if (lastFrameAt > 0) {
+                        val time = SimpleDateFormat("HH:mm:ss", Locale.US)
+                            .format(Date(lastFrameAt))
+                        screenFrameText?.text = "Last frame · $time"
+                        "\nShowing last frame from $time."
+                    } else {
+                        screenFrameText?.text = "No screen yet"
+                        ""
+                    }
+                    screenErrorText?.text =
+                        (failReason.ifBlank { "Laptop screen is not coming." }) + last
+                    screenErrorBox?.visibility = View.VISIBLE
+                }
             }
         }
     }
@@ -1454,7 +1547,10 @@ class MainActivity : Activity() {
             ai, reader
         ).filter { it.isNotBlank() }.joinToString("  ·  ")
         agentStatus?.text = statusLine
-        controlStatus?.text = statusLine
+        val screenError = json.optString("screen_error", "")
+        controlStatus?.text = if (screenError.isNotBlank()) {
+            "$statusLine  ·  Screen: $screenError"
+        } else statusLine
     }
 
     private fun connectionTypeShort(): String {
