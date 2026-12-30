@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.GabbarCam" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/gabbar_black</item>
+        <item name="android:colorBackground">@color/gabbar_black</item>
+        <item name="android:statusBarColor">@color/gabbar_black</item>
+        <item name="android:navigationBarColor">@color/gabbar_black</item>
+        <item name="android:textColorPrimary">@color/gabbar_text</item>
+        <item name="android:textColorSecondary">@color/gabbar_muted</item>
+        <item name="android:colorAccent">@color/gabbar_gold</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="gabbar_black">#0A0A0C</color>
+    <color name="gabbar_surface">#14141B</color>
+    <color name="gabbar_gold">#F5C518</color>
+    <color name="gabbar_text">#F2F2F5</color>
+    <color name="gabbar_muted">#9A9AA8</color>
+    <color name="ic_launcher_background">#0A0A0C</color>
+</resources>

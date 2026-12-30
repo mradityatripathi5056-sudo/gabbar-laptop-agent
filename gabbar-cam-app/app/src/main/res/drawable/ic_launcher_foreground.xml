@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Kaala Gabbar logo: billi ke kaan, sunehri aankhein, safed G -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <path
+        android:fillColor="#16161C"
+        android:pathData="M130,190 L105,70 L225,140 Z" />
+    <path
+        android:fillColor="#16161C"
+        android:pathData="M382,190 L407,70 L287,140 Z" />
+    <path
+        android:fillColor="#16161C"
+        android:pathData="M256,125 a150,150 0 1,0 0.1,0 Z" />
+    <path
+        android:fillColor="#F5C518"
+        android:pathData="M200,238 a17,17 0 1,0 0.1,0 Z" />
+    <path
+        android:fillColor="#F5C518"
+        android:pathData="M312,238 a17,17 0 1,0 0.1,0 Z" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="34"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M330,320 a95,95 0 1,1 -18,-62" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="34"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M256,320 L338,320" />
+</vector>
