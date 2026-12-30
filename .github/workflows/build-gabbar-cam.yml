@@ -1,0 +1,66 @@
+name: Build Gabbar Cam APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "gabbar-cam-app/**"
+      - ".github/workflows/build-gabbar-cam.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gabbar-cam-app
+    steps:
+      - name: Code lao
+        uses: actions/checkout@v4
+
+      - name: JDK 17 lagao
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle 8.9 lagao
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Debug APK banao
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: APK ka naam Gabbar-Cam.apk karo
+        run: cp app/build/outputs/apk/debug/app-debug.apk Gabbar-Cam.apk
+
+      - name: APK artifact upload karo
+        uses: actions/upload-artifact@v4
+        with:
+          name: Gabbar-Cam-APK
+          path: gabbar-cam-app/Gabbar-Cam.apk
+          if-no-files-found: error
+
+      - name: Release banao / update karo
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: gabbar-cam-latest
+          name: Gabbar Cam App
+          body: |
+            Gabbar Cam v1.0 (Android APK) - dusre phone ka live camera + screen
+            apne main phone ya laptop par dekho. Multiple viewers ek saath
+            connect ho sakte hain.
+
+            Setup:
+            1. Dono phone me ye APK install karo.
+            2. Host phone: Share This Phone > Start Sharing > camera + screen Allow karo.
+            3. Viewer phone: Watch a Device > host ka IP + PIN daalo > Connect.
+            4. Laptop: same Wi-Fi ya Tailscale par browser me http://<host-IP>:8787 kholo, PIN daalo.
+
+            Sharing host phone par hamesha dikhti hai (notification + camera indicator).
+          files: gabbar-cam-app/Gabbar-Cam.apk
+          fail_on_unmatched_files: true
